@@ -16,7 +16,7 @@ import remarkFrontmatter from 'remark-frontmatter';
 import { readMdxTextContent, replaceMdxText } from './mdx-text.js';
 import { anchorMarkdownObjects, readMarkdownText, replaceMarkdownText } from './markdown-text.js';
 
-export type Transition = 'none' | 'fade' | 'magic-move';
+export type Transition = 'none' | 'fade' | 'magic-move' | 'text-only';
 
 export interface LayoutObject {
   position?: { x: number; y: number };
@@ -188,6 +188,44 @@ export async function saveLayout(
         }).catch(() => undefined); // If another writer has changed the files, retain the ID comments.
       }
       throw error;
+    }
+    return readProject(snapshot.root);
+  });
+}
+
+/** Persist the transition used when moving between this slide and its neighbor. */
+export async function saveSlideTransition(
+  projectRoot: string,
+  input: { id: string; revision: string; transition: Transition },
+): Promise<Project> {
+  if (!isTransition(input.transition)) throw new ProjectStoreError('The slide transition is unsupported.');
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    const slide = snapshot.slides.get(input.id);
+    if (!slide || slide.projectSlide.revision !== input.revision) throw new RevisionConflictError();
+    if ((slide.projectSlide.transition ?? 'none') === input.transition) return snapshot.project;
+
+    if (snapshot.storageFormat === 'single-mdx') {
+      const updated = ensureSlideMarker(slide.sourceFile.text, input.id, input.transition);
+      const bytes = encodeSource(slide.sourceFile, updated);
+      await writeSlideSource(snapshot, slide, updated, bytes, input.revision);
+    } else {
+      const slides = snapshot.manifest.slides.map((candidate) => {
+        if (candidate.id !== input.id) return candidate;
+        const next = { ...candidate };
+        if (input.transition === 'none') delete next.transition;
+        else next.transition = input.transition;
+        return next;
+      });
+      const updatedManifest = { ...snapshot.manifest, slides };
+      await atomicWrite(snapshot.manifestPath, serializeManifest(updatedManifest), async () => {
+        const latest = await readProjectSnapshot(snapshot.root);
+        if (!latest.manifestBytes.equals(snapshot.manifestBytes) ||
+            latest.slides.get(input.id)?.projectSlide.revision !== input.revision) {
+          throw new RevisionConflictError();
+        }
+        await assertSafeDestination(snapshot.root, 'presentation.json', false);
+      });
     }
     return readProject(snapshot.root);
   });
@@ -1052,7 +1090,7 @@ async function exists(target: string): Promise<boolean> {
 }
 
 function isTransition(value: unknown): value is Transition {
-  return value === 'none' || value === 'fade' || value === 'magic-move';
+  return value === 'none' || value === 'fade' || value === 'magic-move' || value === 'text-only';
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -121,7 +121,20 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 								<div class="inspector-note"><span class="note-mark">↳</span> Layout is saved in a human-readable JSON file.</div>
 							</div>
 						</section>
-						<div class="slide-properties" id="slide-properties"><div class="section-title"><span>Slide</span><span class="object-kind">CANVAS</span></div><div class="slide-info-card"><span class="slide-info-icon">▧</span><div><strong>Presentation canvas</strong><small id="slide-dimensions">1920 × 1080</small></div></div><p class="slide-info-copy">Choose an object on the canvas to fine-tune its layout.</p></div>
+						<div class="slide-properties" id="slide-properties">
+							<div class="section-title"><span>Slide</span><span class="object-kind">CANVAS</span></div>
+							<div class="slide-info-card"><span class="slide-info-icon">▧</span><div><strong>Presentation canvas</strong><small id="slide-dimensions">1920 × 1080</small></div></div>
+							<div class="slide-transition-control">
+								<label class="property-label" for="slide-transition">Transition</label>
+								<select class="slide-transition-select" id="slide-transition" aria-label="Slide transition">
+									<option value="none">None</option>
+									<option value="fade">Fade</option>
+									<option value="magic-move">Magic move</option>
+									<option value="text-only">Shared text only</option>
+								</select>
+								<p class="slide-info-copy">Shared text only matches reused text IDs or near-identical Markdown text.</p>
+							</div>
+						</div>
 					</div>
 				</aside>
 			</main>

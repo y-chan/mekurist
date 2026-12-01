@@ -24,7 +24,7 @@ export interface RenderSlide {
 	format?: 'md' | 'mdx';
 	editableMarkdown?: boolean;
 	assetRoot?: 'project' | 'slides';
-	transition?: 'none' | 'fade' | 'magic-move';
+	transition?: 'none' | 'fade' | 'magic-move' | 'text-only';
 	layout?: { version?: number; objects?: Record<string, RenderObjectLayout> };
 }
 

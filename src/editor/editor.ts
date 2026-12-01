@@ -1,7 +1,7 @@
 import 'katex/dist/katex.min.css';
 import '../styles/slides.css';
 import '../styles/editor.css';
-import type { LayoutObject, Project, Slide, SlideLayout as Layout } from '../../packages/core/project';
+import type { LayoutObject, Project, Slide, SlideLayout as Layout, Transition } from '../../packages/core/project';
 import type { InlineTextRun } from '../../packages/core/text-format';
 import { attachCanvasPan } from './canvas-pan';
 import { insertRichText, mountRichText, readRichText } from './rich-text';
@@ -74,6 +74,7 @@ const noSelection = $('#no-selection');
 const objectList = document.querySelector<HTMLElement>('#object-list');
 const objectListEmpty = document.querySelector<HTMLElement>('#object-list-empty');
 const slideProperties = $('#slide-properties');
+const slideTransitionSelect = $('#slide-transition') as HTMLSelectElement;
 const presentLink = $('#present-link') as HTMLAnchorElement;
 const toast = $('#toast');
 const textEditHint = $('#text-edit-hint');
@@ -925,6 +926,54 @@ async function saveLayout(state = currentState()) {
 	await operation;
 }
 
+async function saveSlideTransition(transition: Transition) {
+	const state = currentState();
+	if (!state) return;
+	if (state.conflict || state.lastError) {
+		slideTransitionSelect.value = state.slide.transition ?? 'none';
+		return;
+	}
+	const previous = state.slide.transition ?? 'none';
+	if (transition === previous) return;
+	if (state.dirty || state.saving) await saveLayout(state);
+	if (state.conflict || state.lastError) {
+		slideTransitionSelect.value = state.slide.transition ?? 'none';
+		return;
+	}
+	state.saving = true;
+	state.lastError = undefined;
+	slideTransitionSelect.disabled = true;
+	updateSaveStatus(state);
+	try {
+		const revision = state.revision;
+		const response = await fetch(api('api/transition'), {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ id: state.slide.id, revision, transition }),
+		});
+		const body = await response.json();
+		if (response.status === 409) {
+			const latest = await fetchProject();
+			installProject(latest);
+			if (currentState()?.revision !== revision) await renderActiveSlide();
+			slideTransitionSelect.value = currentSlide()?.transition ?? 'none';
+			showToast(body.error || 'The slide changed elsewhere.');
+			return;
+		}
+		if (!response.ok || body.error) throw new Error(body.error || 'Could not save transition.');
+		installProject(body as Project);
+		updateSelectionInspector();
+		showToast('Transition saved');
+	} catch (error) {
+		slideTransitionSelect.value = currentSlide()?.transition ?? 'none';
+		showToast(error instanceof Error ? error.message : 'Could not save transition.');
+	} finally {
+		state.saving = false;
+		updateSaveStatus(state);
+		updateSelectionInspector();
+	}
+}
+
 function updateSelectionInspector() {
 	const selected = selectedElement();
 	const hasSelection = Boolean(selected && selectedObjectId);
@@ -932,6 +981,8 @@ function updateSelectionInspector() {
 	objectProperties.hidden = !hasSelection;
 	noSelection.hidden = hasSelection;
 	slideProperties.hidden = hasSelection;
+	slideTransitionSelect.value = currentSlide()?.transition ?? 'none';
+	slideTransitionSelect.disabled = !currentSlide() || Boolean(currentState()?.conflict || currentState()?.saving);
 	if (!selected || !hasSelection) {
 		selectedObjectId = '';
 		viewport.querySelector('.editor-selection-overlay')?.remove();
@@ -1366,6 +1417,7 @@ $('#theme-toggle').addEventListener('click', () => {
 	document.documentElement.dataset.editorTheme = nextTheme;
 	localStorage.setItem('mekurist-editor-theme', nextTheme);
 });
+slideTransitionSelect.addEventListener('change', () => void saveSlideTransition(slideTransitionSelect.value as Transition));
 ['position-x', 'position-y', 'size-width', 'size-height', 'rotation'].forEach((id) => {
 	$(`#${id}`).addEventListener('input', updateObjectFromInput);
 });

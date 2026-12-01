@@ -22,7 +22,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; min-width: 320px; min-height: 100%; }
 body { min-height: 100vh; }
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 button { color: inherit; }
 [hidden] { display: none !important; }
 
@@ -343,6 +343,11 @@ html[data-editor-theme='dark'] .text-editor-error { color: #ffc1b9; }
 .slide-info-card strong { color: #53554f; font-size: 10px; font-weight: 600; }
 .slide-info-card small { margin-top: 4px; color: #a0a29b; font-family: 'DM Mono', monospace; font-size: 9px; }
 .slide-info-copy { margin: 13px 20px; color: #a0a29b; font-size: 10px; line-height: 1.55; }
+.slide-transition-control { padding: 18px 17px 0; }
+.slide-transition-control .property-label { padding: 0 1px 8px; }
+.slide-transition-select { width: 100%; height: 35px; padding: 0 9px; border: 1px solid #e9e9e4; border-radius: 5px; background: #fff; color: #444640; font-size: 11px; }
+.slide-transition-select:focus-visible { border-color: #93b3a0; outline: 2px solid rgba(81, 132, 103, .12); outline-offset: 1px; }
+.slide-transition-control .slide-info-copy { margin: 8px 1px 0; }
 
 .editor-object { cursor: move; }
 .editor-object:hover { outline: 1px solid rgba(77, 133, 103, .38); outline-offset: 2px; }
@@ -405,6 +410,7 @@ html[data-editor-theme='dark'] .slide-action { border-color: #42453f; }
 html[data-editor-theme='dark'] .slide-action:hover { background: #292e2a; border-color: #5e816c; }
 html[data-editor-theme='dark'] .slide-action-icon, html[data-editor-theme='dark'] .object-symbol { border-color: #39473d; background: #2b332d; color: #9ac1a7; }
 html[data-editor-theme='dark'] .canvas-toolbar, html[data-editor-theme='dark'] .number-field, html[data-editor-theme='dark'] .rotation-field, html[data-editor-theme='dark'] .slide-info-card, html[data-editor-theme='dark'] .kbd { background: #252824; }
+html[data-editor-theme='dark'] .slide-transition-select { border-color: #3a3d38; background: #252824; color: #c4c8c0; }
 html[data-editor-theme='dark'] .work-switcher { border-color: #30332f; }
 html[data-editor-theme='dark'] .slide-rail { border-color: #30332f; }
 html[data-editor-theme='dark'] .canvas-toolbar, html[data-editor-theme='dark'] .bottom-bar { border-color: #30332f; }

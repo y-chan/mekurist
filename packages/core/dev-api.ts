@@ -9,6 +9,8 @@ import {
   readSlideText,
   saveLayout,
   saveSlideText,
+  saveSlideTransition,
+  type Transition,
   type Project,
   type Slide,
 } from './project.js';
@@ -92,7 +94,7 @@ async function handleRequest(
   const apiRoot = `${context.basePrefix}/api`;
   if (!url.pathname.startsWith(`${apiRoot}/`)) return next();
   const route = url.pathname.slice(apiRoot.length);
-  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text'].includes(route)) return next();
+  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text', '/transition'].includes(route)) return next();
 
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -144,6 +146,20 @@ async function handleRequest(
         id: body.id,
         revision: body.revision,
         layout: body.layout,
+      }));
+    }
+
+    if (route === '/transition') {
+      if (request.method !== 'PUT') return methodNotAllowed(response, 'PUT');
+      const body = await readJsonBody(request);
+      if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string' ||
+          !isTransition(body.transition)) {
+        return sendJson(response, 400, { error: 'Expected { id, revision, transition }.' });
+      }
+      return sendJson(response, 200, await saveSlideTransition(context.root, {
+        id: body.id,
+        revision: body.revision,
+        transition: body.transition,
       }));
     }
 
@@ -286,6 +302,10 @@ function isSameLoopbackOrigin(origin: string, host: string): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isTransition(value: unknown): value is Transition {
+  return value === 'none' || value === 'fade' || value === 'magic-move' || value === 'text-only';
 }
 
 function methodNotAllowed(response: ServerResponse, methods: string): void {
