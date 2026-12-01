@@ -1,0 +1,147 @@
+/*
+ * Mekurist UI design tokens.
+ *
+ * This file is the only place in the editor and presenter UI where raw colors,
+ * shadows, font stacks, font sizes and radii are written. Component styles use
+ * the --ui-* custom properties below. Slide content uses the separate --slide-*
+ * variables in slides.css and must not depend on these tokens.
+ *
+ * Rules and usage: docs/design-system.md
+ * Enforced by: tests/design-tokens.test.ts
+ */
+
+/* Theme-independent tokens */
+:root {
+	--ui-font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+	--ui-font-display: 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+	--ui-font-mono: 'DM Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+
+	--ui-font-size-2xs: 8px;
+	--ui-font-size-xs: 9px;
+	--ui-font-size-sm: 10px;
+	--ui-font-size-md: 11px;
+	--ui-font-size-lg: 12px;
+	--ui-font-size-xl: 13px;
+	--ui-font-size-2xl: 14px;
+	--ui-font-size-3xl: 18px;
+	--ui-font-size-thumbnail: clamp(9px, .68vw, 12px);
+
+	--ui-radius-xs: 2px;
+	--ui-radius-sm: 4px;
+	--ui-radius-md: 6px;
+	--ui-radius-lg: 8px;
+
+	/* Drawn on top of the slide, which stays light in both UI themes. */
+	--ui-selection: #4c896b;
+	--ui-selection-hover: rgba(76, 137, 107, .38);
+	--ui-on-selection: #ffffff;
+	--ui-snap-guide: #1675d9;
+	--ui-slide-backdrop: #ffffff;
+	--ui-thumbnail-bg: #f2efe6;
+	--ui-thumbnail-text: #2d352e;
+}
+
+/* Light theme (default) */
+:root,
+html[data-editor-theme='light'] {
+	color-scheme: light;
+
+	--ui-canvas: #f2f1ee;
+	--ui-surface: #ffffff;
+	--ui-surface-subtle: #fafaf8;
+	--ui-surface-hover: #f6f6f3;
+	--ui-field: #ffffff;
+
+	--ui-border: #e9e8e4;
+	--ui-border-subtle: #f0efec;
+	--ui-border-strong: #dddcd7;
+	--ui-canvas-dot: #d9d8d3;
+
+	--ui-text: #20211f;
+	--ui-text-secondary: #4b4d48;
+	--ui-text-muted: #777a74;
+	--ui-text-faint: #a2a49e;
+
+	--ui-accent: #3e7766;
+	--ui-accent-text: #2f6254;
+	--ui-accent-subtle: #f4f8f5;
+	--ui-accent-soft: #eaf2ee;
+	--ui-accent-border-soft: #cddfd3;
+	--ui-accent-border: #86ab97;
+	--ui-focus-ring: rgba(62, 119, 102, .12);
+
+	--ui-primary: #273b34;
+	--ui-primary-hover: #35564a;
+	--ui-on-primary: #ffffff;
+
+	--ui-status-ok: #7dac93;
+	--ui-status-ok-soft: #eef5ef;
+	--ui-status-warn: #d69b43;
+	--ui-status-warn-soft: #faf2e3;
+	--ui-status-danger: #d25d50;
+	--ui-status-danger-soft: #faece9;
+
+	--ui-danger-surface: #fffaf8;
+	--ui-danger-border: #f1d2c8;
+	--ui-danger-soft: #f8e4dd;
+	--ui-danger-text: #8e4433;
+
+	--ui-thumbnail-border: rgba(40, 50, 42, .06);
+	--ui-slide-frame-outline: rgba(35, 46, 39, .16);
+
+	--ui-shadow-sm: 0 4px 9px rgba(39, 78, 59, .08);
+	--ui-shadow-popover: 0 12px 32px rgba(24, 27, 25, .16), 0 2px 6px rgba(24, 27, 25, .08);
+	--ui-shadow-stage: 0 18px 55px rgba(24, 27, 25, .14), 0 3px 10px rgba(24, 27, 25, .08);
+}
+
+/* Dark theme: must define exactly the same tokens as the light theme. */
+html[data-editor-theme='dark'] {
+	color-scheme: dark;
+
+	--ui-canvas: #191b19;
+	--ui-surface: #222521;
+	--ui-surface-subtle: #262925;
+	--ui-surface-hover: #2a2d29;
+	--ui-field: #252824;
+
+	--ui-border: #30332f;
+	--ui-border-subtle: #2a2d29;
+	--ui-border-strong: #42453f;
+	--ui-canvas-dot: #30332f;
+
+	--ui-text: #e6e8e3;
+	--ui-text-secondary: #c8cbc4;
+	--ui-text-muted: #a0a39d;
+	--ui-text-faint: #7d817a;
+
+	--ui-accent: #80b398;
+	--ui-accent-text: #9ac5ab;
+	--ui-accent-subtle: #29342d;
+	--ui-accent-soft: #293c32;
+	--ui-accent-border-soft: #3a5144;
+	--ui-accent-border: #618a72;
+	--ui-focus-ring: rgba(128, 179, 152, .2);
+
+	--ui-primary: #49755e;
+	--ui-primary-hover: #578a6f;
+	--ui-on-primary: #ffffff;
+
+	--ui-status-ok: #80b398;
+	--ui-status-ok-soft: #293c32;
+	--ui-status-warn: #e0aa5a;
+	--ui-status-warn-soft: #3d3322;
+	--ui-status-danger: #e07b6d;
+	--ui-status-danger-soft: #45302b;
+
+	--ui-danger-surface: #2f2926;
+	--ui-danger-border: #59423a;
+	--ui-danger-soft: #45332d;
+	--ui-danger-text: #e3b6a7;
+
+	--ui-thumbnail-border: rgba(255, 255, 255, .08);
+	--ui-slide-frame-outline: rgba(0, 0, 0, .4);
+
+	--ui-shadow-sm: 0 4px 9px rgba(0, 0, 0, .3);
+	--ui-shadow-popover: 0 12px 32px rgba(0, 0, 0, .42), 0 2px 6px rgba(0, 0, 0, .24);
+	--ui-shadow-stage: 0 18px 55px rgba(0, 0, 0, .38), 0 3px 10px rgba(0, 0, 0, .22);
+}

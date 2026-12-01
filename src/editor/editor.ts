@@ -1,4 +1,5 @@
 import 'katex/dist/katex.min.css';
+import '../styles/tokens.css';
 import '../styles/slides.css';
 import '../styles/editor.css';
 import type { LayoutObject, Project, Slide, SlideLayout as Layout, Transition } from '../../packages/core/project';
@@ -195,7 +196,7 @@ function renderSlideList() {
 			.replace(/\s+/g, ' ')
 			.trim();
 		const preview = document.createElement('span');
-		preview.className = `slide-thumbnail theme-${index % 4}`;
+		preview.className = 'slide-thumbnail';
 		preview.innerHTML = `<span class="thumbnail-placeholder"><span class="thumbnail-kicker">${String(index + 1).padStart(2, '0')} / MEKURIST</span><strong></strong><i></i><b></b></span>`;
 		preview.querySelector('strong')!.textContent = slide.title || textPreview.split(/[.!?]/)[0] || `Slide ${index + 1}`;
 		const livePreview = document.createElement('span');

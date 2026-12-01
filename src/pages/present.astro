@@ -2,6 +2,7 @@
 import { readProject } from '../../packages/core/project.js';
 import { renderProjectSlide } from '../presenter/render.js';
 import 'katex/dist/katex.min.css';
+import '../styles/tokens.css';
 import '../styles/slides.css';
 import '../presenter/presenter.css';
 
@@ -13,11 +14,12 @@ const renderedSlides = await Promise.all(
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" data-editor-theme="dark">
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
-		<meta name="theme-color" content="#0b1020" />
+		<!-- Keep in sync with --ui-canvas (dark) in src/styles/tokens.css. -->
+		<meta name="theme-color" content="#191b19" />
 		<title>{project.title} · Mekurist</title>
 	</head>
 	<body>
