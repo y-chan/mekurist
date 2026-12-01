@@ -14,6 +14,7 @@ interface MarkdownNode {
 }
 
 const parser = createProcessor({ format: 'md', remarkPlugins: [remarkFrontmatter, remarkGfm, remarkMath] });
+const mdxParser = createProcessor({ format: 'mdx', remarkPlugins: [remarkFrontmatter, remarkGfm, remarkMath] });
 const editableKinds = new Set(['heading', 'paragraph', 'tableCell']);
 
 function textTargets(tree: MarkdownNode) {
@@ -26,19 +27,26 @@ function textTargets(tree: MarkdownNode) {
   return targets;
 }
 
-const anchorPattern = /^<!-- mekurist:object (md-block-[a-f0-9]{24}) -->$/u;
+const markdownAnchorPattern = /^<!-- mekurist:object (md-block-[a-f0-9]{24}) -->$/u;
+const mdxAnchorPattern = /^\/\*\s*mekurist:object (md-block-[a-f0-9]{24})\s*\*\/$/u;
 const movableKinds = new Set(['heading', 'paragraph', 'table', 'blockquote', 'list', 'thematicBreak']);
+
+function anchorId(node: MarkdownNode | undefined): string | undefined {
+  if (node?.type === 'html') return markdownAnchorPattern.exec(node.value ?? '')?.[1];
+  if (node?.type === 'mdxFlowExpression') return mdxAnchorPattern.exec(node.value ?? '')?.[1];
+  return undefined;
+}
 
 function markdownObjects(tree: MarkdownNode, slideId: string) {
   const children = tree.children ?? [];
   const seen = new Set<string>();
-  const reserved = new Set(children.map((node) => node.type === 'html' ? anchorPattern.exec(node.value ?? '')?.[1] : undefined));
+  const reserved = new Set(children.map((node) => anchorId(node)));
   let ordinal = 0;
   return children.flatMap((node, index) => {
     if (!movableKinds.has(node.type)) return [];
     const position = ordinal++;
     const previous = children[index - 1];
-    const anchor = previous?.type === 'html' ? anchorPattern.exec(previous.value ?? '')?.[1] : undefined;
+    const anchor = anchorId(previous);
     if (anchor && seen.has(anchor)) throw new Error(`Duplicate Markdown placement ID "${anchor}".`);
     let id = anchor;
     for (let salt = 0; !id; salt++) {
@@ -73,24 +81,33 @@ export function markMarkdownTargets(slideId: string) {
 }
 
 /** Give moved Markdown blocks persistent IDs without changing any visible content. */
-export function anchorMarkdownObjects(source: string, slideId: string, positionedIds: Set<string>): string {
+export function anchorMarkdownObjects(
+  source: string,
+  slideId: string,
+  positionedIds: Set<string>,
+  format: 'md' | 'mdx' = 'md',
+): string {
   const bom = Number(source.startsWith('\uFEFF'));
-  const tree = parser.parse(source.slice(bom)) as MarkdownNode;
+  const tree = (format === 'md' ? parser : mdxParser).parse(source.slice(bom)) as MarkdownNode;
   const lineEnding = source.includes('\r\n') ? '\r\n' : '\n';
+  const comment = format === 'md'
+    ? (id: string) => `<!-- mekurist:object ${id} -->`
+    : (id: string) => `{/* mekurist:object ${id} */}`;
   let updated = source;
   for (const { node, id, anchored } of markdownObjects(tree, slideId).reverse()) {
     const offset = node.position?.start.offset;
     if (anchored || !positionedIds.has(id) || offset === undefined) continue;
     const start = source.lastIndexOf('\n', offset + bom - 1) + 1;
     const insertion = Math.max(start, bom);
-    updated = updated.slice(0, insertion) + `<!-- mekurist:object ${id} -->${lineEnding}${lineEnding}` + updated.slice(insertion);
+    updated = updated.slice(0, insertion) + `${comment(id)}${lineEnding}${lineEnding}` + updated.slice(insertion);
   }
   return updated;
 }
 
-function markdownRanges(source: string) {
+function markdownRanges(source: string, format: 'md' | 'mdx' = 'md') {
   const bom = Number(source.startsWith('\uFEFF'));
-  return textTargets(parser.parse(source.slice(bom)) as MarkdownNode).map((node) => {
+  const tree = (format === 'md' ? parser : mdxParser).parse(source.slice(bom)) as MarkdownNode;
+  return textTargets(tree).map((node) => {
     let start = node.position!.start.offset! + bom;
     let end = node.position!.end.offset! + bom;
     const original = source.slice(start, end);
@@ -128,15 +145,15 @@ function targetIndex(id: string) {
   return Number(id.slice('markdown:'.length));
 }
 
-export function readMarkdownText(source: string, id: string): { text: string } {
-  const range = markdownRanges(source)[targetIndex(id)];
+export function readMarkdownText(source: string, id: string, format: 'md' | 'mdx' = 'md'): { text: string } {
+  const range = markdownRanges(source, format)[targetIndex(id)];
   if (!range) throw new Error('This Markdown text no longer exists.');
   return { text: range.text };
 }
 
-export function replaceMarkdownText(source: string, id: string, text: string): string {
+export function replaceMarkdownText(source: string, id: string, text: string, format: 'md' | 'mdx' = 'md'): string {
   const index = targetIndex(id);
-  const before = markdownRanges(source);
+  const before = markdownRanges(source, format);
   const target = before[index];
   if (!target) throw new Error('This Markdown text no longer exists.');
   if (text === target.text) return source;
@@ -147,7 +164,7 @@ export function replaceMarkdownText(source: string, id: string, text: string): s
     : text.replace(/\r\n?|\n/gu, source.includes('\r\n') ? '\r\n' : '\n');
   const suffix = target.separator && target.end < source.length && source[target.end] === '#' ? ' ' : '';
   const updated = source.slice(0, target.start) + target.separator + value + suffix + source.slice(target.end);
-  const after = markdownRanges(updated);
+  const after = markdownRanges(updated, format);
   if (after.length !== before.length || before.some((range, i) =>
     range.kind !== after[i].kind || range.depth !== after[i].depth || (i !== index && range.text !== after[i].text))) {
     throw new Error('Keep this as a single Markdown block or table cell. Edit structural changes in the source file.');

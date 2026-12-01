@@ -20,7 +20,7 @@ pnpm dev
 
 Open the localhost address printed by Astro. Select a text block or image, drag it on the canvas, and resize it with the selection handle. Layout changes are saved automatically after a short pause. Duplicate the slide to keep its object IDs while creating a new slide. Open **Present** and press the arrow keys to move between slides.
 
-Use **Add slide** in the Slides panel to insert a Markdown slide after the selected slide. The new slide opens with an editable heading.
+Use **Add slide** in the Slides panel to insert a slide after the selected slide. The new slide opens with an editable heading in the project's source format.
 
 Use `pnpm astro dev status`, `pnpm astro dev logs`, and `pnpm astro dev stop` to manage the background editor.
 
@@ -28,21 +28,41 @@ Use `pnpm astro dev status`, `pnpm astro dev logs`, and `pnpm astro dev stop` to
 
 | Location | Purpose |
 | --- | --- |
-| `presentation.json` | Project title, logical dimensions, slide order, and transitions |
-| `slides/<id>.md` or `slides/<id>.mdx` | Slide content |
-| `slides/<id>.layout.json` | Optional geometry and styles keyed by object ID |
+| `presentation.mdx` | Preferred project format: frontmatter metadata and all slides in one file |
+| `presentation.json` and `slides/<id>.md` or `.mdx` | Existing split-file project format |
+| `slides/<id>.layout.json` | Optional geometry and styles keyed by object ID, used by either format |
 | `public/assets/` | Assets copied into the static site |
 | `mekurist.config.ts` | Local renderer plugin registrations |
 
-Add a file and append its ID and title to the manifest to add a slide. Reorder the manifest entries to change slide order. Each slide has a distinct ID. Reuse an object ID across slides to match it during Magic Move and keep it unique within each slide.
+For a new project, create `presentation.mdx` with frontmatter and one top-level `#` heading per slide. Markdown and MDX content after a heading belongs to that slide until the next top-level `#` heading. Headings inside blockquotes and code blocks do not start slides. Projects with `presentation.json` continue to use their split-file layout.
+
+```mdx
+---
+title: A small presentation
+width: 1280
+height: 720
+---
+
+# Introduction
+
+Every heading starts a slide.
+
+# Second slide
+
+Use Markdown or registered MDX components here.
+```
+
+The editor derives slide IDs from heading text and writes an invisible MDX comment with the ID when it first saves slide text or layout. That keeps layout sidecars and slide links attached if the heading is renamed. Before that first save, renaming an H1 changes its derived ID; duplicate titles get numbered IDs. The same comment can set a transition, for example `{/* mekurist:slide id="second-slide" transition="fade" */}` immediately before a heading. Shared ESM imports before the first slide are not supported; register reusable components in `mekurist.config.ts`.
+
+In the split-file format, add a file and append its ID and title to the manifest to add a slide. Reorder the manifest entries to change slide order. Each slide has a distinct ID. Reuse an object ID across slides to match it during Magic Move and keep it unique within each slide.
 
 Write inline LaTeX as `$E = mc^2$` in Markdown or MDX. For a display equation, place the LaTeX between two lines containing only `$$`. For a formula you can position on the canvas, use `<Math id="ratio" tex="\frac{1}{2}" />` in MDX. The editor and static presentation bundle KaTeX's styles and fonts.
 
-For a move between two slides, the later slide in manifest order supplies the transition in both directions.
+For a move between two slides, the later slide in manifest order supplies the transition in both directions. In a single-file project, put the transition in that slide's `mekurist:slide` comment.
 
-Markdown supports regular document flow and GitHub Flavored Markdown tables. Use MDX for positioned components such as `<Text id="caption">A caption</Text>` and `<Image id="photo" src="../assets/images/deck.webp" alt="Paper sculpture" />`. Coordinates and sizes refer to the canvas in the manifest, with its origin at the top left. Explicit `position` makes an object free-positioned. `size`, `rotation` in degrees, `zIndex`, and camel-cased React CSS properties under `style` are optional. Geometry fields take precedence over overlapping CSS overrides.
+Markdown supports regular document flow and GitHub Flavored Markdown tables. Use MDX for positioned components such as `<Text id="caption">A caption</Text>` and `<Image id="photo" src="../assets/images/deck.webp" alt="Paper sculpture" />`. In `presentation.mdx`, asset references resolve from the project root, so use paths such as `./assets/images/deck.webp`; split slide files resolve paths from `slides/`. Coordinates and sizes refer to the project canvas dimensions in the MDX frontmatter or split manifest, with the origin at the top left. Explicit `position` makes an object free-positioned. `size`, `rotation` in degrees, `zIndex`, and camel-cased React CSS properties under `style` are optional. Geometry fields take precedence over overlapping CSS overrides.
 
-The editor follows saved external changes. When the same slide changes on disk while you have a draft, the editor asks which layout to keep. For a first example of the project format, see the included `presentation.json` and `slides/` files.
+The editor follows saved external changes. When the same slide changes on disk while you have a draft, the editor asks which layout to keep. The included `presentation.json` and `slides/` files show the split-file format retained for existing projects.
 
 Double-click an MDX `Text` block with a literal `id`, or focus it and press Enter, to type directly on the canvas. New text inherits the preceding character's supported inline formatting, such as bold, italic, strikethrough, underline, and code. Press Shift+Enter for a line break, Enter to save, or Esc to cancel. Clicking another object or the canvas background saves the text and moves or clears the selection. Line breaks use `<br />`, and changed formatting runs use semantic inline tags in the `.mdx` body. Expressions, comments, and custom inline elements appear as protected tokens during editing. Edit the surrounding text on the canvas and use the source file to change those tokens. A revision check preserves external changes while text is being edited.
 

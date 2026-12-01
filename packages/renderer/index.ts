@@ -22,6 +22,8 @@ export interface RenderSlide {
 	title?: string;
 	source: string;
 	format?: 'md' | 'mdx';
+	editableMarkdown?: boolean;
+	assetRoot?: 'project' | 'slides';
 	transition?: 'none' | 'fade' | 'magic-move';
 	layout?: { version?: number; objects?: Record<string, RenderObjectLayout> };
 }
@@ -112,10 +114,11 @@ function applyManagedProps(
 const protocolPattern = /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i;
 
 /** Resolve project-relative asset references against the deployed site base path. */
-export function resolveAssetUrl(value: string, base = '/'): string {
+export function resolveAssetUrl(value: string, base = '/', assetRoot: 'project' | 'slides' = 'slides'): string {
 	if (!value || protocolPattern.test(value)) return value;
 	const basePath = `/${base}`.replace(/\/{2,}/g, '/').replace(/\/$/, '');
-	const parsed = new URL(value, 'https://mekurist.invalid/slides/');
+	const sourceDirectory = assetRoot === 'project' ? '/' : '/slides/';
+	const parsed = new URL(value, `https://mekurist.invalid${sourceDirectory}`);
 	const projectPath = parsed.pathname.slice(1);
 	const normalized = projectPath.split('/').filter((part) => part && part !== '.').join('/');
 	const encodedPath = normalized.split('/').map((part) => encodeURIComponent(decodeURIComponentSafe(part))).join('/');
@@ -186,7 +189,7 @@ export async function renderSlide(
 		for (const [name, { component: Component, editableText }] of registry) {
 			mdxComponents[name] = (props) => {
 				const cleanProps = { ...props };
-				if (typeof cleanProps.src === 'string') cleanProps.src = resolveAssetUrl(cleanProps.src, base);
+				if (typeof cleanProps.src === 'string') cleanProps.src = resolveAssetUrl(cleanProps.src, base, slide.assetRoot);
 				if (editableText) cleanProps['data-editable-text'] = 'true';
 				return React.createElement(Component, applyManagedProps(cleanProps, slide.layout));
 			};
@@ -200,8 +203,8 @@ export async function renderSlide(
 		]) {
 			mdxComponents[tag] = (props) => {
 				const cleanProps = { ...props };
-				if (typeof cleanProps.src === 'string') cleanProps.src = resolveAssetUrl(cleanProps.src, base);
-				if (typeof cleanProps.href === 'string') cleanProps.href = resolveAssetUrl(cleanProps.href, base);
+				if (typeof cleanProps.src === 'string') cleanProps.src = resolveAssetUrl(cleanProps.src, base, slide.assetRoot);
+				if (typeof cleanProps.href === 'string') cleanProps.href = resolveAssetUrl(cleanProps.href, base, slide.assetRoot);
 				const id = cleanProps['data-object-id'];
 				if (typeof id === 'string' && cleanProps['data-markdown-placement']) {
 					const style = getManagedStyle(id, slide.layout, true);
@@ -212,10 +215,18 @@ export async function renderSlide(
 			};
 		}
 
+		const remarkPlugins = slide.format === 'md'
+			? [remarkGfm, remarkMath, markMarkdownTargets(slide.id)]
+			: [
+				remarkGfm,
+				remarkMath,
+				validateObjectIds(componentNames, slide.id),
+				...(slide.editableMarkdown ? [markMarkdownTargets(slide.id)] : []),
+			];
 		const { default: Content } = await evaluate(parsed.content, {
 			...jsxRuntime,
 			format: slide.format ?? 'mdx',
-			remarkPlugins: [remarkGfm, remarkMath, slide.format === 'md' ? markMarkdownTargets(slide.id) : validateObjectIds(componentNames, slide.id)],
+			remarkPlugins,
 			rehypePlugins: [[rehypeKatex, { trust: false }]],
 		});
 		const body = renderToStaticMarkup(React.createElement(Content, { components: mdxComponents }));

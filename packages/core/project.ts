@@ -10,6 +10,9 @@ import {
 } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
+import matter from 'gray-matter';
+import { createProcessor } from '@mdx-js/mdx';
+import remarkFrontmatter from 'remark-frontmatter';
 import { readMdxTextContent, replaceMdxText } from './mdx-text.js';
 import { anchorMarkdownObjects, readMarkdownText, replaceMarkdownText } from './markdown-text.js';
 
@@ -36,6 +39,10 @@ export interface Slide {
   transition?: Transition;
   /** Source format inferred from slides/<id>.md or slides/<id>.mdx. */
   format?: 'md' | 'mdx';
+  /** True when ordinary Markdown blocks in a shared MDX project file are editable. */
+  editableMarkdown?: boolean;
+  /** Asset paths in presentation.mdx resolve from the project root. */
+  assetRoot?: 'project' | 'slides';
   layout: SlideLayout;
 }
 
@@ -67,6 +74,8 @@ interface FileSource {
   bytes: Buffer;
   text: string;
   format: 'md' | 'mdx';
+  editableMarkdown?: boolean;
+  container?: { start: number; end: number };
 }
 
 interface SnapshotSlide {
@@ -82,6 +91,8 @@ interface ProjectSnapshot {
   manifestPath: string;
   manifest: Manifest;
   manifestBytes: Buffer;
+  storageFormat: 'split' | 'single-mdx';
+  singleFileText?: string;
   project: Project;
   slides: Map<string, SnapshotSlide>;
 }
@@ -107,6 +118,15 @@ const SAFE_SLIDE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const MAX_LAYOUT_BYTES = 2 * 1024 * 1024;
 const UTF8_BOM = Buffer.from('\uFEFF', 'utf8');
 const projectMutationLocks = new Map<string, Promise<void>>();
+const singleMdxParser = createProcessor({ format: 'mdx', remarkPlugins: [remarkFrontmatter] });
+
+interface MdxNode {
+  type?: string;
+  depth?: number;
+  value?: string;
+  children?: MdxNode[];
+  position?: { start: { offset?: number }; end: { offset?: number } };
+}
 
 /** Read and validate a Mekurist project rooted at `projectRoot`. */
 export async function readProject(projectRoot = process.cwd()): Promise<Project> {
@@ -139,27 +159,29 @@ export async function saveLayout(
 
     const original = current.sourceFile;
     const positioned = new Set(Object.entries(layout.objects).filter(([, object]) => object.position).map(([id]) => id));
-    const source = original.format === 'md'
-      ? editSource(() => anchorMarkdownObjects(original.text, input.id, positioned))
-      : original.text;
+    let source = original.text;
+    if (snapshot.storageFormat === 'single-mdx') {
+      source = ensureSlideMarker(source, input.id, current.manifestSlide.transition);
+      source = editSource(() => anchorMarkdownObjects(source, input.id, positioned, 'mdx'));
+    } else if (original.format === 'md') {
+      source = editSource(() => anchorMarkdownObjects(original.text, input.id, positioned));
+    }
     let expectedRevision = input.revision;
     if (source !== original.text) {
       const bytes = encodeSource(original, source);
-      await atomicWrite(safeJoin(snapshot.root, original.relativePath), bytes, async () => {
-        await assertRevision(input.revision);
-        await assertSafeDestination(snapshot.root, original.relativePath, false);
-      });
+      await writeSlideSource(snapshot, current, source, bytes, input.revision);
       expectedRevision = calculateRevision(snapshot.manifest, current.manifestSlide, { ...original, bytes }, current.layoutBytes);
     }
 
     try {
+      await ensureSlidesDirectory(snapshot.root);
       await assertSafeDestination(snapshot.root, layoutFile, true);
       await atomicWrite(target, serializeLayout(layout), async () => {
         await assertRevision(expectedRevision);
         await assertSafeDestination(snapshot.root, layoutFile, true);
       });
     } catch (error) {
-      if (expectedRevision !== input.revision) {
+      if (expectedRevision !== input.revision && snapshot.storageFormat !== 'single-mdx') {
         await atomicWrite(safeJoin(snapshot.root, original.relativePath), original.bytes, async () => {
           await assertRevision(expectedRevision);
           await assertSafeDestination(snapshot.root, original.relativePath, false);
@@ -181,8 +203,9 @@ export async function readSlideText(
   const slide = snapshot.slides.get(input.id);
   if (!slide) throw new ProjectStoreError('Slide was not found.', 404);
   const { format, text } = slide.sourceFile;
-  const content = editSource(() => format === 'md'
-    ? readMarkdownText(text, input.objectId)
+  const isMarkdownTarget = format === 'md' || (slide.sourceFile.editableMarkdown && input.objectId.startsWith('markdown:'));
+  const content = editSource(() => isMarkdownTarget
+    ? readMarkdownText(text, input.objectId, format)
     : readMdxTextContent(text, input.objectId, editablePluginComponents));
   return { ...content, revision: slide.projectSlide.revision };
 }
@@ -199,22 +222,17 @@ export async function saveSlideText(
     if (!slide || slide.projectSlide.revision !== input.revision) throw new RevisionConflictError();
 
     const sourceFile = slide.sourceFile;
-    const updated = editSource(() => sourceFile.format === 'md'
-      ? replaceMarkdownText(sourceFile.text, input.objectId, input.text)
+    const isMarkdownTarget = sourceFile.format === 'md' || (sourceFile.editableMarkdown && input.objectId.startsWith('markdown:'));
+    let updated = editSource(() => isMarkdownTarget
+      ? replaceMarkdownText(sourceFile.text, input.objectId, input.text, sourceFile.format)
       : replaceMdxText(sourceFile.text, input.objectId, input.text, input.runs, editablePluginComponents));
+    if (snapshot.storageFormat === 'single-mdx') {
+      updated = ensureSlideMarker(updated, slide.projectSlide.id, slide.manifestSlide.transition);
+    }
     if (updated === sourceFile.text) return snapshot.project;
 
-    const relative = sourceFile.relativePath;
-    await assertSafeDestination(snapshot.root, relative, false);
-    const target = safeJoin(snapshot.root, relative);
     const bytes = encodeSource(sourceFile, updated);
-    await atomicWrite(target, bytes, async () => {
-      const latest = await readProjectSnapshot(snapshot.root);
-      if (latest.slides.get(input.id)?.projectSlide.revision !== input.revision) {
-        throw new RevisionConflictError();
-      }
-      await assertSafeDestination(snapshot.root, relative, false);
-    });
+    await writeSlideSource(snapshot, slide, updated, bytes, input.revision);
     return readProject(snapshot.root);
   });
 }
@@ -243,6 +261,10 @@ export async function duplicateSlide(
       throw new RevisionConflictError();
     }
 
+    if (snapshot.storageFormat === 'single-mdx') {
+      return duplicateSingleMdxSlide(snapshot, original, input.revision);
+    }
+
     return insertSlide(snapshot, {
       ...original.manifestSlide,
       title: `Copy of ${original.manifestSlide.title}`,
@@ -260,6 +282,9 @@ export async function createSlide(
     const snapshot = await readProjectSnapshot(projectRoot);
     if (input.afterId && !snapshot.slides.has(input.afterId)) {
       throw new RevisionConflictError('The slide to insert after no longer exists.');
+    }
+    if (snapshot.storageFormat === 'single-mdx') {
+      return createSingleMdxSlide(snapshot, input.afterId);
     }
     if (snapshot.slides.size === 0) {
       await mkdir(safeJoin(snapshot.root, 'slides')).catch((error) => {
@@ -325,6 +350,142 @@ async function insertSlide(
   }
 }
 
+async function createSingleMdxSlide(snapshot: ProjectSnapshot, afterId?: string): Promise<{ project: Project; id: string }> {
+  const title = 'Untitled slide';
+  const id = randomUUID();
+  const content = ensureSlideMarker(`# ${title}\n`, id);
+  const after = afterId ? snapshot.slides.get(afterId) : undefined;
+  const insertAt = after?.sourceFile.container?.end ?? snapshot.singleFileText!.length;
+  const sourceRevision = after?.projectSlide.revision;
+  const project = await insertSingleMdxSection(snapshot, insertAt, content, id, sourceRevision, undefined, afterId);
+  return { project, id };
+}
+
+async function duplicateSingleMdxSlide(
+  snapshot: ProjectSnapshot,
+  original: SnapshotSlide,
+  sourceRevision: string,
+): Promise<{ project: Project; id: string }> {
+  const id = randomUUID();
+  const title = `Copy of ${original.manifestSlide.title}`;
+  let content = editSource(() => replaceMarkdownText(original.sourceFile.text, 'markdown:0', title, 'mdx'));
+  content = ensureSlideMarker(content, id, 'magic-move');
+  const insertAt = original.sourceFile.container!.end;
+  const project = await insertSingleMdxSection(snapshot, insertAt, content, id, sourceRevision, original.layoutBytes, original.projectSlide.id);
+  return { project, id };
+}
+
+async function insertSingleMdxSection(
+  snapshot: ProjectSnapshot,
+  insertAt: number,
+  content: string,
+  id: string,
+  sourceRevision?: string,
+  layoutBytes?: Buffer,
+  afterId?: string,
+): Promise<Project> {
+  const fullText = snapshot.singleFileText!;
+  const lineEnding = fullText.includes('\r\n') ? '\r\n' : '\n';
+  const prefix = fullText.slice(0, insertAt);
+  const suffix = fullText.slice(insertAt);
+  const needsPrefixBreak = Boolean(prefix) && !/(?:\r\n|\n){2}$/u.test(prefix);
+  const paddedPrefix = prefix + (needsPrefixBreak ? (prefix.endsWith(lineEnding) ? lineEnding : lineEnding + lineEnding) : '');
+  const trailingBreak = suffix ? lineEnding + lineEnding : lineEnding;
+  const updated = `${paddedPrefix}${content.replace(/(?:\r\n|\r|\n)+$/u, '')}${trailingBreak}${suffix}`;
+  const sourcePath = safeJoin(snapshot.root, 'presentation.mdx');
+  const createdFiles: string[] = [];
+  let sourceCommitted = false;
+  try {
+    if (layoutBytes) {
+      await ensureSlidesDirectory(snapshot.root);
+      const layoutRelative = `slides/${id}.layout.json`;
+      const layoutPath = safeJoin(snapshot.root, layoutRelative);
+      await assertSafeDestination(snapshot.root, layoutRelative, true);
+      await atomicWriteNew(layoutPath, layoutBytes);
+      createdFiles.push(layoutPath);
+    }
+    await assertSafeDestination(snapshot.root, 'presentation.mdx', false);
+    await atomicWrite(sourcePath, encodeWholeSource(snapshot.manifestBytes, updated), async () => {
+      const latest = await readProjectSnapshot(snapshot.root);
+      if (latest.storageFormat !== 'single-mdx' || !latest.manifestBytes.equals(snapshot.manifestBytes) ||
+          (sourceRevision && afterId && latest.slides.get(afterId)?.projectSlide.revision !== sourceRevision)) {
+        throw new RevisionConflictError('The project changed on disk. Reload it before adding a slide.');
+      }
+      await assertSafeDestination(snapshot.root, 'presentation.mdx', false);
+    });
+    sourceCommitted = true;
+    return readProject(snapshot.root);
+  } catch (error) {
+    if (!sourceCommitted) await Promise.all(createdFiles.map((created) => unlink(created).catch(() => undefined)));
+    throw error;
+  }
+}
+
+function ensureSlideMarker(source: string, id: string, transition?: Transition): string {
+  const marker = serializeSlideMarker(id, transition);
+  const lineEnding = source.includes('\r\n') ? '\r\n' : '\n';
+  const existing = /^\{\/\*\s*mekurist:slide\s+id="[^"]+"(?:\s+transition="[^"]+")?\s*\*\/\}/u.exec(source);
+  if (existing) {
+    const previous = existing[0];
+    const normalized = readSlideMarker({ type: 'mdxFlowExpression', value: previous.slice(3, -3).trim() });
+    if (normalized?.id === id && normalized.transition === transition) return source;
+    return marker + source.slice(previous.length);
+  }
+  return `${marker}${lineEnding}${lineEnding}${source}`;
+}
+
+function serializeSlideMarker(id: string, transition?: Transition): string {
+  return `{/* mekurist:slide id="${id}"${transition && transition !== 'none' ? ` transition="${transition}"` : ''} */}`;
+}
+
+function encodeWholeSource(originalBytes: Buffer, text: string): Buffer {
+  return Buffer.from(originalBytes.subarray(0, UTF8_BOM.length).equals(UTF8_BOM) ? `\uFEFF${text}` : text, 'utf8');
+}
+
+async function writeSlideSource(
+  snapshot: ProjectSnapshot,
+  slide: SnapshotSlide,
+  text: string,
+  bytes: Buffer,
+  expectedRevision: string,
+): Promise<void> {
+  if (snapshot.storageFormat !== 'single-mdx') {
+    const relative = slide.sourceFile.relativePath;
+    await assertSafeDestination(snapshot.root, relative, false);
+    await atomicWrite(safeJoin(snapshot.root, relative), bytes, async () => {
+      const latest = await readProjectSnapshot(snapshot.root);
+      if (latest.slides.get(slide.projectSlide.id)?.projectSlide.revision !== expectedRevision) throw new RevisionConflictError();
+      await assertSafeDestination(snapshot.root, relative, false);
+    });
+    return;
+  }
+
+  const range = slide.sourceFile.container;
+  const currentText = snapshot.singleFileText;
+  if (!range || currentText === undefined) throw new ProjectStoreError('The single-file slide range is missing.');
+  const updatedText = currentText.slice(0, range.start) + text + currentText.slice(range.end);
+  const relative = 'presentation.mdx';
+  await assertSafeDestination(snapshot.root, relative, false);
+  await atomicWrite(safeJoin(snapshot.root, relative), encodeWholeSource(snapshot.manifestBytes, updatedText), async () => {
+    const latest = await readProjectSnapshot(snapshot.root);
+    if (latest.storageFormat !== 'single-mdx' || !latest.manifestBytes.equals(snapshot.manifestBytes) ||
+        latest.slides.get(slide.projectSlide.id)?.projectSlide.revision !== expectedRevision) {
+      throw new RevisionConflictError();
+    }
+    await assertSafeDestination(snapshot.root, relative, false);
+  });
+}
+
+async function ensureSlidesDirectory(root: string): Promise<void> {
+  const directory = safeJoin(root, 'slides');
+  try {
+    await mkdir(directory);
+  } catch (error) {
+    if (!isCode(error, 'EEXIST')) throw error;
+  }
+  await assertSafeDirectory(root, 'slides');
+}
+
 async function readProjectSnapshot(projectRoot: string): Promise<ProjectSnapshot> {
   let root: string;
   try {
@@ -335,7 +496,13 @@ async function readProjectSnapshot(projectRoot: string): Promise<ProjectSnapshot
   const rootStat = await lstat(root);
   if (!rootStat.isDirectory()) throw new ProjectStoreError('Project root must be a directory.');
 
-  const manifestBytes = await readSafeFile(root, 'presentation.json');
+  let manifestBytes: Buffer;
+  try {
+    manifestBytes = await readSafeFile(root, 'presentation.json');
+  } catch (error) {
+    if (!(error instanceof ProjectStoreError) || error.statusCode !== 404) throw error;
+    return readSingleMdxSnapshot(root);
+  }
   const manifest = parseManifest(decodeUtf8(manifestBytes, 'presentation.json'));
   const projectSlides: Slide[] = [];
   const slides = new Map<string, SnapshotSlide>();
@@ -405,6 +572,7 @@ async function readProjectSnapshot(projectRoot: string): Promise<ProjectSnapshot
     manifestPath: path.join(root, 'presentation.json'),
     manifest,
     manifestBytes,
+    storageFormat: 'split',
     project: {
       title: manifest.title,
       width: manifest.width,
@@ -413,6 +581,173 @@ async function readProjectSnapshot(projectRoot: string): Promise<ProjectSnapshot
     },
     slides,
   };
+}
+
+async function readSingleMdxSnapshot(root: string): Promise<ProjectSnapshot> {
+  const relativePath = 'presentation.mdx';
+  const bytes = await readSafeFile(root, relativePath);
+  const text = decodeUtf8(bytes, relativePath);
+  let frontmatter: ReturnType<typeof matter>;
+  try {
+    frontmatter = matter(text);
+  } catch (error) {
+    throw new ProjectStoreError(error instanceof Error ? `presentation.mdx frontmatter is invalid: ${error.message}` : 'presentation.mdx frontmatter is invalid.');
+  }
+  const title = frontmatter.data.title === undefined ? path.basename(root) : frontmatter.data.title;
+  const width = frontmatter.data.width === undefined ? 1920 : frontmatter.data.width;
+  const height = frontmatter.data.height === undefined ? 1080 : frontmatter.data.height;
+  if (typeof title !== 'string') throw new ProjectStoreError('presentation.mdx project title must be a string.');
+  if (!isPositiveFinite(width) || !isPositiveFinite(height)) {
+    throw new ProjectStoreError('presentation.mdx width and height must be positive finite numbers.');
+  }
+
+  let tree: MdxNode;
+  try {
+    tree = singleMdxParser.parse(text) as MdxNode;
+  } catch (error) {
+    throw new ProjectStoreError(error instanceof Error ? `presentation.mdx could not be parsed: ${error.message}` : 'presentation.mdx could not be parsed.');
+  }
+  const children = tree.children ?? [];
+  const headings = children.flatMap((node, index) => node.type === 'heading' && node.depth === 1
+    ? [{ node, index }]
+    : []);
+  if (!headings.length && frontmatter.content.trim()) {
+    throw new ProjectStoreError('presentation.mdx must use top-level # headings to define slides.');
+  }
+
+  const candidates = headings.map(({ node, index }, slideIndex) => {
+    const headingStart = node.position?.start.offset;
+    if (headingStart === undefined) throw new ProjectStoreError(`Slide ${slideIndex + 1} has no source position.`);
+    const preamble = slideMetadataBeforeHeading(children, index, headingStart);
+    const headingTitle = textFromMdxNode(node).trim() || `Untitled slide ${slideIndex + 1}`;
+    return { node, marker: preamble.marker, start: preamble.start, headingStart, title: headingTitle, slideIndex };
+  });
+  const firstHeadingIndex = headings[0]?.index ?? children.length;
+  if (children.slice(0, firstHeadingIndex).some((node) => node.type === 'mdxjsEsm')) {
+    throw new ProjectStoreError('Shared ESM imports before the first slide are not supported. Register reusable components in mekurist.config.ts.');
+  }
+  const explicitIds = new Set(candidates.flatMap(({ marker }) => marker ? [marker.id] : []));
+  const usedIds = new Set<string>();
+  const slideInputs = candidates.map((candidate) => {
+    let id = candidate.marker?.id;
+    if (id && !SAFE_SLIDE_ID.test(id)) throw new ProjectStoreError(`Invalid slide id "${id}".`);
+    if (id && usedIds.has(id)) throw new ProjectStoreError(`Duplicate slide id "${id}".`);
+    if (!id) {
+      const base = slugifySlideTitle(candidate.title);
+      id = base;
+      for (let suffix = 2; usedIds.has(id) || explicitIds.has(id); suffix++) {
+        id = `${base.slice(0, 120)}-${suffix}`;
+      }
+    }
+    usedIds.add(id);
+    const transition = candidate.marker?.transition;
+    if (transition !== undefined && !isTransition(transition)) {
+      throw new ProjectStoreError(`Slide "${id}" has an unsupported transition.`);
+    }
+    return {
+      id,
+      title: candidate.title,
+      ...(transition ? { transition } : {}),
+      start: candidate.start,
+      headingStart: candidate.headingStart,
+      index: candidate.slideIndex,
+    };
+  });
+
+  const manifest: Manifest = {
+    version: 1,
+    title,
+    width,
+    height,
+    slides: slideInputs.map(({ id, title: slideTitle, transition }) => ({ id, title: slideTitle, ...(transition ? { transition } : {}) })),
+  };
+  const projectSlides: Slide[] = [];
+  const slides = new Map<string, SnapshotSlide>();
+  if (await exists(path.join(root, 'slides'))) await assertSafeDirectory(root, 'slides');
+  for (let index = 0; index < slideInputs.length; index++) {
+    const input = slideInputs[index]!;
+    const end = slideInputs[index + 1]?.start ?? text.length;
+    if (end < input.start) throw new ProjectStoreError(`Slide "${input.id}" has an invalid source range.`);
+    const sourceText = text.slice(input.start, end);
+    const sourceFile: FileSource = {
+      relativePath,
+      bytes: Buffer.from(sourceText, 'utf8'),
+      text: sourceText,
+      format: 'mdx',
+      editableMarkdown: true,
+      container: { start: input.start, end },
+    };
+    const layoutRelative = `slides/${input.id}.layout.json`;
+    const layoutBytes = await readSafeFile(root, layoutRelative, true);
+    const layout = layoutBytes ? parseLayout(decodeUtf8(layoutBytes, layoutRelative), layoutRelative) : cloneDefaultLayout();
+    const manifestSlide = manifest.slides[index]!;
+    const projectSlide: Slide = {
+      id: input.id,
+      title: input.title,
+      source: sourceText,
+      revision: calculateRevision(manifest, manifestSlide, sourceFile, layoutBytes),
+      ...(manifestSlide.transition ? { transition: manifestSlide.transition } : {}),
+      format: 'mdx',
+      editableMarkdown: true,
+      assetRoot: 'project',
+      layout,
+    };
+    slides.set(input.id, { manifestSlide, sourceFile, layout, ...(layoutBytes ? { layoutBytes } : {}), projectSlide });
+    projectSlides.push(projectSlide);
+  }
+
+  return {
+    root,
+    manifestPath: path.join(root, relativePath),
+    manifest,
+    manifestBytes: bytes,
+    storageFormat: 'single-mdx',
+    singleFileText: text,
+    project: { title, width, height, slides: projectSlides },
+    slides,
+  };
+}
+
+function readSlideMarker(node: MdxNode | undefined): { id: string; transition?: string } | undefined {
+  if (node?.type !== 'mdxFlowExpression' || typeof node.value !== 'string') return undefined;
+  const match = /^\/\*\s*mekurist:slide\s+id="([^"]+)"(?:\s+transition="([^"]+)")?\s*\*\/$/u.exec(node.value.trim());
+  return match ? { id: match[1]!, ...(match[2] ? { transition: match[2] } : {}) } : undefined;
+}
+
+function slideMetadataBeforeHeading(
+  children: MdxNode[],
+  headingIndex: number,
+  headingStart: number,
+): { marker?: { id: string; transition?: string }; start: number } {
+  let marker: { id: string; transition?: string } | undefined;
+  let start = headingStart;
+  for (let index = headingIndex - 1; index >= 0; index--) {
+    const node = children[index]!;
+    const slideMarker = readSlideMarker(node);
+    if (slideMarker) {
+      if (marker) throw new ProjectStoreError('A slide cannot have more than one mekurist:slide marker.');
+      marker = slideMarker;
+      start = node.position?.start.offset ?? start;
+      continue;
+    }
+    if (node.type === 'mdxFlowExpression' && /^\/\*\s*mekurist:object md-block-[a-f0-9]{24}\s*\*\/$/u.test(node.value ?? '')) {
+      start = node.position?.start.offset ?? start;
+      continue;
+    }
+    break;
+  }
+  return { ...(marker ? { marker } : {}), start };
+}
+
+function textFromMdxNode(node: MdxNode): string {
+  if (node.type === 'text' || node.type === 'inlineCode') return node.value ?? '';
+  return (node.children ?? []).map(textFromMdxNode).join('');
+}
+
+function slugifySlideTitle(title: string): string {
+  const slug = title.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 120);
+  return slug || `slide-${createHash('sha256').update(title).digest('hex').slice(0, 12)}`;
 }
 
 function parseManifest(text: string): Manifest {
