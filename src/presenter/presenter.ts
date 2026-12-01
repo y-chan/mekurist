@@ -11,6 +11,8 @@ if (presenter) {
 	const fullscreenButton = presenter.querySelector<HTMLButtonElement>('[data-action="fullscreen"]');
 	let currentIndex = Math.max(0, slides.findIndex((slide) => slide.classList.contains('is-active')));
 	let resizeObserver: ResizeObserver | undefined;
+	// Puts back the transition names that an unfinished text-only transition assigned.
+	let restorePendingTextNames: (() => void) | undefined;
 
 	const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 	const indexFromHash = () => {
@@ -59,8 +61,11 @@ if (presenter) {
 		const apply = () => setActive(index);
 
 		if (useNativeMove) {
+			// A transition started before the previous one finishes would otherwise read that
+			// transition's temporary names as originals and restore them afterwards.
+			restorePendingTextNames?.();
 			const restoreTextNames = transitionType === 'text-only'
-				? limitViewTransitionToSharedText(slides[currentIndex]!, target)
+				? trackPendingTextNames(limitViewTransitionToSharedText(slides[currentIndex]!, target))
 				: () => undefined;
 			try {
 				const transition = startViewTransition!.call(document, apply);
@@ -90,6 +95,18 @@ if (presenter) {
 		}
 
 		if (pushHistory) history.pushState(null, '', `#${encodeURIComponent(target.dataset.slideId ?? '')}`);
+	}
+
+	function trackPendingTextNames(restore: () => void) {
+		let restored = false;
+		const restoreOnce = () => {
+			if (restored) return;
+			restored = true;
+			restore();
+			if (restorePendingTextNames === restoreOnce) restorePendingTextNames = undefined;
+		};
+		restorePendingTextNames = restoreOnce;
+		return restoreOnce;
 	}
 
 	function limitViewTransitionToSharedText(fromSlide: HTMLElement, toSlide: HTMLElement) {
