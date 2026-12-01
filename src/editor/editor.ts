@@ -4,6 +4,7 @@ import '../styles/editor.css';
 import type { LayoutObject, Project, Slide, SlideLayout as Layout, Transition } from '../../packages/core/project';
 import type { InlineTextRun } from '../../packages/core/text-format';
 import { attachCanvasPan } from './canvas-pan';
+import { createContextMenu, type ContextMenuEntry } from './context-menu';
 import { insertRichText, mountRichText, readRichText } from './rich-text';
 import { snapBox, type SnapResult } from './snapping';
 
@@ -1344,6 +1345,170 @@ function pollExternalChanges() {
 	void refreshProject();
 }
 
+const contextMenu = createContextMenu();
+// Text fields keep the browser menu for cut, copy, paste and spelling.
+const nativeContextMenuSelector = 'input, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
+const shortcutModifier = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+let lastPointerDownAt = -Infinity;
+
+function whenTextIdle(action: () => void) {
+	if (textEdit) finishTextEditThen(action);
+	else action();
+}
+
+function runOnSlide(slideId: string, action: () => void) {
+	whenTextIdle(() => {
+		if (currentId === slideId) {
+			action();
+			return;
+		}
+		void selectSlide(slideId).then(() => {
+			if (currentId === slideId) action();
+		});
+	});
+}
+
+function runOnObject(slideId: string, objectId: string, action: (object: HTMLElement) => void) {
+	whenTextIdle(() => {
+		// Duplicated slides share object IDs, so the slide must still match.
+		if (currentId !== slideId) return;
+		selectCanvasObject(objectId);
+		const object = selectedElement();
+		if (object) action(object);
+	});
+}
+
+function openPresenter(slideId = currentId) {
+	const url = slideId ? `${api('present/')}#${encodeURIComponent(slideId)}` : api('present/');
+	window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+function slideMenuEntries(slideId: string): ContextMenuEntry[] {
+	return [
+		{ label: 'Add slide', disabled: !project || slideMutation, action: () => runOnSlide(slideId, () => void insertEditorSlide('add')) },
+		{
+			label: 'Duplicate slide',
+			shortcut: `${shortcutModifier}D`,
+			disabled: !slideStates.has(slideId) || slideMutation,
+			action: () => runOnSlide(slideId, () => void insertEditorSlide('duplicate')),
+		},
+		{ type: 'separator' },
+		{ label: 'Present from this slide', action: () => openPresenter(slideId) },
+	];
+}
+
+function objectMenuEntries(object: HTMLElement): ContextMenuEntry[] {
+	const objectId = canvasObjectId(object);
+	const slideId = currentId;
+	const state = currentState();
+	const entries: ContextMenuEntry[] = [];
+	if (objectId && object.matches(textObjectSelector)) {
+		entries.push({
+			label: 'Edit text',
+			shortcut: 'Enter',
+			disabled: !state || state.conflict || slideMutation,
+			action: () => runOnObject(slideId, objectId, (element) => void openTextEditor(element)),
+		});
+		entries.push({ type: 'separator' });
+	}
+	return [...entries, ...slideMenuEntries(slideId)];
+}
+
+function canvasMenuEntries(anchor?: { x: number; y: number }): ContextMenuEntry[] {
+	const disabled = !project || slideFrame.hidden !== false;
+	return [
+		{ label: 'Zoom in', disabled, action: () => setZoom(activeScale() * 1.12, anchor) },
+		{ label: 'Zoom out', disabled, action: () => setZoom(activeScale() / 1.12, anchor) },
+		{ label: 'Fit slide to view', disabled, action: setFitZoom },
+		{ type: 'separator' },
+		...slideMenuEntries(currentId),
+	];
+}
+
+function editorMenuEntries(): ContextMenuEntry[] {
+	const saveButton = $<HTMLButtonElement>('#save-button');
+	const dark = document.documentElement.dataset.editorTheme === 'dark';
+	return [
+		{ label: 'Save', shortcut: `${shortcutModifier}S`, disabled: saveButton.disabled, action: () => saveButton.click() },
+		{ label: dark ? 'Switch to light theme' : 'Switch to dark theme', action: () => $('#theme-toggle').click() },
+		{ type: 'separator' },
+		{ label: currentSlide() ? 'Present from this slide' : 'Present', action: () => openPresenter() },
+	];
+}
+
+function contextMenuPoint(event: MouseEvent, target: Element, fromPointer: boolean) {
+	if (fromPointer && (event.clientX || event.clientY)) return { x: event.clientX, y: event.clientY };
+	// Keyboard-opened menus appear over the focused element.
+	const rect = target.getBoundingClientRect();
+	return {
+		x: Math.min(Math.max(rect.left + rect.width / 2, 0), window.innerWidth),
+		y: Math.min(Math.max(rect.top + rect.height / 2, 0), window.innerHeight),
+	};
+}
+
+function openEditorContextMenu(event: MouseEvent) {
+	const target = eventTargetElement(event);
+	if (!target) return;
+	if (contextMenu.element.contains(target)) {
+		event.preventDefault();
+		return;
+	}
+	// Shift + right-click keeps the browser menu available, for example to inspect elements.
+	if (event.shiftKey || target.closest(nativeContextMenuSelector)) {
+		contextMenu.close(false);
+		return;
+	}
+	event.preventDefault();
+	// Keyboard-generated contextmenu pointer events have an empty pointerType.
+	// Browsers that dispatch a plain MouseEvent fall back to recent pointer input.
+	const pointerType = 'pointerType' in event ? (event as PointerEvent).pointerType : undefined;
+	const fromPointer = pointerType !== undefined ? pointerType !== '' : event.timeStamp - lastPointerDownAt < 1000;
+	const point = contextMenuPoint(event, target, fromPointer);
+	const open = (label: string, items: ContextMenuEntry[]) => contextMenu.open({ label, items, ...point, focusFirstItem: !fromPointer });
+	// Right-clicking selects the target like a left click, except during text
+	// editing, where the menu actions commit the text before they run.
+	const select = (action: () => void) => {
+		if (!textEdit) action();
+	};
+
+	const slideCard = target.closest<HTMLElement>('#slide-list .slide-card');
+	const cardSlideId = slideCard?.dataset.slideId;
+	if (cardSlideId && slideStates.has(cardSlideId)) {
+		select(() => void selectSlide(cardSlideId));
+		open('Slide actions', slideMenuEntries(cardSlideId));
+		return;
+	}
+
+	const listItem = target.closest<HTMLElement>('#object-list .object-list-item');
+	const listObjectId = listItem?.dataset.listObjectId;
+	if (listObjectId) {
+		select(() => selectCanvasObject(listObjectId));
+		const object = [...viewport.querySelectorAll<HTMLElement>(canvasObjectSelector)].find((element) => canvasObjectId(element) === listObjectId);
+		open('Object actions', object ? objectMenuEntries(object) : slideMenuEntries(currentId));
+		return;
+	}
+
+	if (stageArea.contains(target) && currentSlide() && !slideFrame.hidden) {
+		const handle = target.closest('[data-editor-resize-handle], [data-editor-move-table]');
+		const object = handle
+			? (handle.matches('[data-editor-move-table]') ? selectedMarkdownTable() : selectedElement())
+			: viewport.contains(target) ? target.closest<HTMLElement>(canvasObjectSelector) : null;
+		const objectId = canvasObjectId(object);
+		if (object && objectId) {
+			select(() => selectCanvasObject(objectId));
+			open('Object actions', objectMenuEntries(object));
+			return;
+		}
+		select(() => selectCanvasObject(''));
+		const rect = stageArea.getBoundingClientRect();
+		const insideStage = point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
+		open('Canvas actions', canvasMenuEntries(insideStage ? stagePoint(point.x, point.y) : undefined));
+		return;
+	}
+
+	open('Editor actions', editorMenuEntries());
+}
+
 stageArea.addEventListener('pointerdown', (event) => {
 	if (!event.isPrimary || event.button !== 0) return;
 	const target = eventTargetElement(event);
@@ -1385,6 +1550,11 @@ objectList?.addEventListener('click', (event) => {
 	selectCanvasObject(id);
 	bringSelectedObjectIntoView();
 });
+
+window.addEventListener('pointerdown', (event) => {
+	lastPointerDownAt = event.timeStamp;
+}, true);
+document.addEventListener('contextmenu', openEditorContextMenu);
 
 addSlideButton.addEventListener('click', () => void insertEditorSlide('add'));
 duplicateSlideButton.addEventListener('click', () => void insertEditorSlide('duplicate'));
