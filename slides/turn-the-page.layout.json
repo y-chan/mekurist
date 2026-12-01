@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "objects": {
+    "headline": {
+      "position": {
+        "x": 608,
+        "y": 181
+      },
+      "size": {
+        "width": 620,
+        "height": 225
+      },
+      "style": {
+        "color": "#101f2b",
+        "fontSize": 103,
+        "fontWeight": 730,
+        "letterSpacing": "-0.035em",
+        "lineHeight": 0.94
+      }
+    },
+    "paper": {
+      "position": {
+        "x": 45,
+        "y": 44
+      },
+      "size": {
+        "width": 488,
+        "height": 632
+      },
+      "style": {
+        "borderRadius": "18px",
+        "objectFit": "cover"
+      }
+    },
+    "series": {
+      "position": {
+        "x": 617,
+        "y": 90
+      },
+      "size": {
+        "width": 350,
+        "height": 28
+      },
+      "style": {
+        "color": "#127861",
+        "fontSize": 20,
+        "fontWeight": 750,
+        "letterSpacing": "0.15em"
+      }
+    },
+    "summary": {
+      "position": {
+        "x": 617,
+        "y": 445
+      },
+      "size": {
+        "width": 530,
+        "height": 100
+      },
+      "style": {
+        "color": "#536371",
+        "fontSize": 30,
+        "lineHeight": 1.35
+      }
+    },
+    "transition-note": {
+      "position": {
+        "x": 617,
+        "y": 568
+      },
+      "size": {
+        "width": 520,
+        "height": 60
+      },
+      "style": {
+        "color": "#127861",
+        "fontSize": 20,
+        "fontWeight": 650
+      }
+    }
+  }
+}

@@ -1,16 +1,168 @@
 ---
+const basePath = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 ---
 
+<!doctype html>
 <html lang="en">
-	<head>
-		<meta charset="utf-8" />
-		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-		<link rel="icon" href="/favicon.ico" />
-		<meta name="viewport" content="width=device-width" />
-		<meta name="generator" content={Astro.generator} />
-		<title>Astro</title>
-	</head>
-	<body>
-		<h1>Astro</h1>
-	</body>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mekurist</title>
+</head>
+<body>
+		<div class="editor-shell" id="mekurist-editor" data-base={basePath}>
+			<header class="app-bar">
+				<a class="brand" href={basePath} aria-label="Mekurist home">
+					<span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+					<span>mekurist<span class="brand-period">.</span></span>
+				</a>
+				<div class="project-identity">
+					<strong id="project-title">Loading project…</strong>
+				</div>
+				<div class="app-actions">
+					<button class="save-button" id="save-button" type="button">Save <span aria-hidden="true">⌘S</span></button>
+					<div class="save-state" id="save-state" aria-live="polite">
+						<span class="save-dot"></span><span id="save-label">Connecting</span>
+					</div>
+					<button class="icon-button theme-toggle" id="theme-toggle" type="button" aria-label="Switch editor theme" title="Switch editor theme">
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 15.1A8.6 8.6 0 0 1 8.9 3.8 8.7 8.7 0 1 0 20.2 15.1Z" /></svg>
+					</button>
+					<a class="present-button" id="present-link" href={basePath + 'present/'} target="_blank" rel="noreferrer">
+						<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 9 6-9 6V6Z" /></svg>
+						Present
+					</a>
+				</div>
+			</header>
+			<nav class="work-switcher" role="tablist" aria-label="Presentation workspace">
+				<button class="work-tab" id="slides-tab" type="button" role="tab" aria-selected="true" aria-controls="slides-panel" tabindex="0">
+					<span>Slides</span><span class="tab-count" id="slide-count">—</span>
+				</button>
+				<button class="work-tab" id="objects-tab" type="button" role="tab" aria-selected="false" aria-controls="objects-panel" tabindex="-1">
+					<span>Objects</span>
+				</button>
+			</nav>
+
+			<main class="workspace">
+				<aside class="slide-rail" aria-label="Editor navigation">
+					<div class="rail-panel">
+						<section class="rail-tab-panel" id="slides-panel" role="tabpanel" aria-labelledby="slides-tab" tabindex="0">
+							<div class="slide-list" id="slide-list" role="listbox" aria-label="Presentation slides"></div>
+							<button class="slide-action add-slide" id="add-slide" type="button" disabled aria-label="Add slide" title="Add slide">
+								<span class="slide-action-icon" aria-hidden="true">+</span>
+								<strong>Add slide</strong>
+							</button>
+							<button class="slide-action" id="duplicate-slide" type="button" disabled aria-label="Duplicate slide" title="Duplicate slide">
+								<span class="slide-action-icon" aria-hidden="true">⧉</span>
+								<span><strong>Duplicate slide</strong><small aria-hidden="true">⌘ D</small></span>
+							</button>
+							<div class="rail-footer"><span class="sync-ring" aria-hidden="true"></span><span>All changes stay local</span></div>
+						</section>
+						<section class="rail-tab-panel object-panel" id="objects-panel" role="tabpanel" aria-labelledby="objects-tab" tabindex="0" hidden>
+							<div class="object-list" id="object-list" aria-label="Objects on the current slide"></div>
+							<p class="object-list-empty" id="object-list-empty">No objects on this slide.</p>
+						</section>
+					</div>
+				</aside>
+
+				<section class="editor-main" aria-label="Slide editor">
+					<div class="canvas-toolbar">
+						<div class="active-slide-label"><span class="slide-index" id="active-index">01</span><span class="label-divider">/</span><span id="active-slide-title">—</span></div>
+					</div>
+					<div class="stage-area" id="stage-area">
+						<div class="stage-empty" id="stage-empty"><span class="loading-spinner"></span><p>Preparing your canvas</p></div>
+						<div class="slide-frame" id="slide-frame" hidden>
+							<div class="slide-viewport" id="slide-viewport"></div>
+						</div>
+						<div class="stage-caption"><span class="caption-dot"></span><span id="stage-caption-text">16:9 · 1920 × 1080</span><span class="caption-hint"><span class="kbd">Space</span> + drag to pan</span></div>
+					</div>
+					<div class="bottom-bar">
+						<div class="bottom-left"><span class="kbd">ESC</span><span>to deselect</span><span class="bottom-separator"></span><span class="kbd">⌘</span><span class="kbd">D</span><span>to duplicate</span></div>
+						<div class="bottom-right">
+							<div class="bottom-hints"><span>Drag to move</span><span class="bottom-separator"></span><span>Pull the corner to resize</span></div>
+							<div class="zoom-control" role="group" aria-label="Zoom controls">
+								<button class="zoom-fit" id="fit-canvas" type="button" aria-label="Fit slide to view" title="Fit slide to view">Fit</button>
+								<button id="zoom-out" type="button" aria-label="Zoom out" title="Zoom out">−</button>
+								<span id="zoom-level" aria-live="polite">—</span>
+								<button id="zoom-in" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+							</div>
+						</div>
+					</div>
+				</section>
+
+				<aside class="inspector" aria-label="Selection properties">
+					<div class="inspector-header"><h2>Inspector</h2></div>
+					<div class="inspector-content" id="inspector-content">
+						<div class="no-selection" id="no-selection">
+							<div class="selection-illustration"><span></span><i></i><b></b></div>
+							<strong>Nothing selected</strong><p>Select an item on the slide to see its editing options.</p>
+						</div>
+						<section class="property-section" id="object-properties" hidden>
+							<div class="section-title"><span>Selection</span><span class="object-kind" id="object-kind">OBJECT</span></div>
+							<div class="object-name"><span class="object-symbol" id="object-symbol">T</span><div><strong id="object-name">Object</strong><small id="object-id">object-id</small></div></div>
+							<p class="text-edit-hint" id="text-edit-hint" hidden>Double-click the text or press Enter to edit.</p>
+							<p class="text-edit-hint" id="text-editor-status" role="status" hidden></p>
+							<p class="text-edit-hint text-editor-error" id="text-editor-error" role="alert" hidden></p>
+							<div id="layout-fields">
+								<div class="property-label"><span id="position-label">Position</span><span class="unit-label">PX</span></div>
+								<div class="field-grid">
+									<label class="number-field"><span>X</span><input id="position-x" type="number" step="1" aria-label="X position" /></label>
+									<label class="number-field"><span>Y</span><input id="position-y" type="number" step="1" aria-label="Y position" /></label>
+								</div>
+								<div id="free-layout-fields">
+									<div class="property-label size-label"><span>Size</span><span class="unit-label">PX</span></div>
+									<div class="field-grid">
+										<label class="number-field"><span>W</span><input id="size-width" type="number" min="1" step="1" aria-label="Width" /></label>
+										<label class="number-field"><span>H</span><input id="size-height" type="number" min="1" step="1" aria-label="Height" /></label>
+									</div>
+									<div class="property-label rotation-label"><span>Rotation</span><span class="unit-label">DEG</span></div>
+									<label class="rotation-field"><input id="rotation" type="number" step="1" aria-label="Rotation in degrees"/><span>°</span><span class="rotation-glyph" aria-hidden="true">↻</span></label>
+								</div>
+								<div class="inspector-note"><span class="note-mark">↳</span> Layout is saved in a human-readable JSON file.</div>
+							</div>
+						</section>
+						<div class="slide-properties" id="slide-properties"><div class="section-title"><span>Slide</span><span class="object-kind">CANVAS</span></div><div class="slide-info-card"><span class="slide-info-icon">▧</span><div><strong>Presentation canvas</strong><small id="slide-dimensions">1920 × 1080</small></div></div><p class="slide-info-copy">Choose an object on the canvas to fine-tune its layout.</p></div>
+					</div>
+				</aside>
+			</main>
+			<div class="toast" id="toast" role="status" aria-live="polite"></div>
+			<div class="conflict-banner" id="conflict-banner" hidden>
+				<div class="conflict-indicator">!</div><div class="conflict-copy"><strong>External changes found</strong><span>This slide was edited elsewhere while you have local changes.</span></div>
+				<button id="reload-external" type="button">Reload external</button><button class="keep-local" id="keep-local" type="button">Keep my layout</button>
+			</div>
+		</div>
+  <script is:inline>
+    const railTabs = [...document.querySelectorAll('[role="tablist"] .work-tab')];
+    const activateRailTab = (tab, moveFocus = false) => {
+      railTabs.forEach((candidate) => {
+        const isActive = candidate === tab;
+        candidate.setAttribute('aria-selected', String(isActive));
+        candidate.tabIndex = isActive ? 0 : -1;
+        const panel = document.getElementById(candidate.getAttribute('aria-controls'));
+        if (panel) panel.hidden = !isActive;
+      });
+      if (moveFocus) tab.focus();
+    };
+
+    railTabs.forEach((tab) => {
+      tab.addEventListener('click', () => activateRailTab(tab));
+      tab.addEventListener('keydown', (event) => {
+        const currentIndex = railTabs.indexOf(tab);
+        let nextIndex = currentIndex;
+        if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % railTabs.length;
+        else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + railTabs.length) % railTabs.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = railTabs.length - 1;
+        else return;
+
+        event.preventDefault();
+        event.stopPropagation();
+        activateRailTab(railTabs[nextIndex], true);
+      });
+    });
+  </script>
+  <script type="module" is:inline>
+    import '/src/editor/editor.ts';
+  </script>
+</body>
 </html>

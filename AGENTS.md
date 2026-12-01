@@ -8,6 +8,10 @@ astro dev --background
 
 Manage the background server with `astro dev stop`, `astro dev status`, and `astro dev logs`.
 
+## Commits
+
+Verify each implemented feature, then commit it separately before starting the next feature.
+
 ## Documentation
 
 Full documentation: https://docs.astro.build

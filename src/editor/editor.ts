@@ -1,0 +1,1476 @@
+import 'katex/dist/katex.min.css';
+import '../styles/slides.css';
+import '../styles/editor.css';
+import type { LayoutObject, Project, Slide, SlideLayout as Layout } from '../../packages/core/project';
+import type { InlineTextRun } from '../../packages/core/text-format';
+import { attachCanvasPan } from './canvas-pan';
+import { insertRichText, mountRichText, readRichText } from './rich-text';
+import { snapBox, type SnapResult } from './snapping';
+
+type SlideState = {
+	slide: Slide;
+	revision: string;
+	baseLayout: Layout;
+	draft: Layout;
+	dirty: boolean;
+	epoch: number;
+	saving: boolean;
+	queued: boolean;
+	conflict: boolean;
+	savePromise?: Promise<void>;
+	saveTimer?: number;
+	remoteSlide?: Slide;
+	lastError?: string;
+};
+type Box = { x: number; y: number; width: number; height: number };
+type DragState = {
+	slide: SlideState;
+	mode: 'move' | 'resize';
+	pointerId: number;
+	objectId: string;
+	startX: number;
+	startY: number;
+	box: Box;
+	canvasBox: Box;
+	targets: Box[];
+	canvas: HTMLElement;
+	started: boolean;
+};
+type TextEditSession = {
+	slideId: string;
+	objectId: string;
+	object: HTMLElement;
+	input?: HTMLTextAreaElement | HTMLDivElement;
+	revision?: string;
+	saving: boolean;
+	afterSave?: () => void;
+	outsidePointerDown?: { x: number; y: number };
+};
+
+const TRACKPAD_PINCH_GAIN = 3;
+const root = document.querySelector<HTMLElement>('#mekurist-editor');
+if (!root) throw new Error('Mekurist editor root is missing.');
+
+const basePath = root.dataset.base || '/';
+const api = (path: string) => `${basePath.replace(/\/$/, '')}/${path.replace(/^\//, '')}`;
+const $ = <T extends HTMLElement>(selector: string) => {
+	const element = document.querySelector<T>(selector);
+	if (!element) throw new Error(`Editor element not found: ${selector}`);
+	return element;
+};
+
+const slideList = $('#slide-list');
+const addSlideButton = $<HTMLButtonElement>('#add-slide');
+const duplicateSlideButton = $<HTMLButtonElement>('#duplicate-slide');
+const slideFrame = $('#slide-frame');
+const viewport = $('#slide-viewport');
+const stageArea = $('#stage-area');
+const stageEmpty = $('#stage-empty');
+const saveLabel = $('#save-label');
+const saveState = $('#save-state');
+const conflictBanner = $('#conflict-banner');
+const objectProperties = $('#object-properties');
+const noSelection = $('#no-selection');
+const objectList = document.querySelector<HTMLElement>('#object-list');
+const objectListEmpty = document.querySelector<HTMLElement>('#object-list-empty');
+const slideProperties = $('#slide-properties');
+const presentLink = $('#present-link') as HTMLAnchorElement;
+const toast = $('#toast');
+const textEditHint = $('#text-edit-hint');
+const textStatus = $('#text-editor-status');
+const textError = $('#text-editor-error');
+
+let project: Project | null = null;
+let currentId = '';
+let selectedObjectId = '';
+let zoom = 0;
+let fitScale = 0.5;
+let webkitGestureStartScale: number | undefined;
+let physicalControlDown = false;
+let panX = 0;
+let panY = 0;
+let drag: DragState | null = null;
+let toastTimer = 0;
+let lastRenderRequest = 0;
+let textEdit: TextEditSession | undefined;
+let slideMutation = false;
+let objectListFocusId: string | undefined;
+let pressedObjectButton: HTMLButtonElement | undefined;
+const objectButtons = new Map<string, HTMLButtonElement>();
+const slideStates = new Map<string, SlideState>();
+const thumbnailHtml = new Map<string, string>();
+const canvasObjectSelector = '[data-object-id], [data-text-target]';
+const textObjectSelector = '[data-object-id][data-editable-text], [data-text-target]';
+const canvasObjectId = (element: HTMLElement | null | undefined) => element?.dataset.objectId ?? element?.dataset.textTarget;
+
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const currentState = () => currentId ? slideStates.get(currentId) : undefined;
+const currentSlide = () => currentState()?.slide;
+const currentLayout = () => currentState()?.draft;
+
+function emptyLayout(layout?: Partial<Layout>): Layout {
+	return { version: 1, objects: clone(layout?.objects || {}) };
+}
+
+function normalizeProject(input: Project): Project {
+	return {
+		...input,
+		width: Number(input.width) || 1920,
+		height: Number(input.height) || 1080,
+		slides: (input.slides || []).map((slide) => ({
+			...slide,
+			layout: emptyLayout(slide.layout),
+		})),
+	};
+}
+
+function installProject(nextProject: Project, savedTextSlideId?: string) {
+	project = normalizeProject(nextProject);
+	for (const slide of project.slides) {
+		const state = slideStates.get(slide.id);
+		if (!state) {
+			const layout = emptyLayout(slide.layout);
+			slideStates.set(slide.id, {
+				slide,
+				revision: slide.revision,
+				baseLayout: clone(layout),
+				draft: clone(layout),
+				dirty: false,
+				epoch: 0,
+				saving: false,
+				queued: false,
+				conflict: false,
+			});
+		} else if (state.slide.revision !== slide.revision) {
+			// The text endpoint leaves the layout file alone. Keep the draft if the
+			// returned layout still matches the one we started from.
+			const ownTextEdit = slide.id === savedTextSlideId &&
+				JSON.stringify(slide.layout) === JSON.stringify(state.slide.layout);
+			if (state.dirty && !ownTextEdit) {
+				// Source edits may remove or rename managed IDs, so any newer revision
+				// conflicts with an unsaved layout draft.
+				state.conflict = true;
+				state.remoteSlide = slide;
+			} else {
+				const incomingLayout = emptyLayout(slide.layout);
+				state.slide = slide;
+				state.revision = slide.revision;
+				state.baseLayout = clone(incomingLayout);
+				if (!state.dirty) state.draft = clone(incomingLayout);
+				state.conflict = false;
+				state.remoteSlide = undefined;
+			}
+		}
+	}
+	for (const id of slideStates.keys()) {
+		if (!project.slides.some((slide) => slide.id === id)) slideStates.delete(id);
+	}
+	$('#project-title').textContent = project.title || 'Untitled presentation';
+	$('#slide-count').textContent = String(project.slides.length).padStart(2, '0');
+	$('#slide-dimensions').textContent = `${project.width} × ${project.height}`;
+	$('#stage-caption-text').textContent = `${project.width / project.height === 16 / 9 ? '16:9' : `${project.width}:${project.height}`} · ${project.width} × ${project.height}`;
+	if (!currentId && project.slides.length) currentId = project.slides[0].id;
+	if (currentId && !project.slides.some((slide) => slide.id === currentId)) currentId = project.slides[0]?.id || '';
+	updateSlideChrome();
+}
+
+function renderSlideList() {
+	if (!project) return;
+	const restoreFocus = slideList.contains(document.activeElement);
+	slideList.replaceChildren();
+	project.slides.forEach((slide, index) => {
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.className = `slide-card${slide.id === currentId ? ' is-active' : ''}`;
+		button.dataset.slideId = slide.id;
+		button.tabIndex = slide.id === currentId ? 0 : -1;
+		button.setAttribute('role', 'option');
+		button.setAttribute('aria-selected', String(slide.id === currentId));
+		const textPreview = slide.source
+			.replace(/^---[\s\S]*?---\s*/m, '')
+			.replace(/<[^>]+>/g, ' ')
+			.replace(/[#>*_`]/g, '')
+			.replace(/\s+/g, ' ')
+			.trim();
+		const preview = document.createElement('span');
+		preview.className = `slide-thumbnail theme-${index % 4}`;
+		preview.innerHTML = `<span class="thumbnail-placeholder"><span class="thumbnail-kicker">${String(index + 1).padStart(2, '0')} / MEKURIST</span><strong></strong><i></i><b></b></span>`;
+		preview.querySelector('strong')!.textContent = slide.title || textPreview.split(/[.!?]/)[0] || `Slide ${index + 1}`;
+		const livePreview = document.createElement('span');
+		livePreview.className = 'slide-thumbnail-live';
+		livePreview.setAttribute('aria-hidden', 'true');
+		livePreview.inert = true;
+		preview.append(livePreview);
+		const caption = document.createElement('span');
+		caption.className = 'slide-card-caption';
+		caption.innerHTML = `<span class="slide-number">${String(index + 1).padStart(2, '0')}</span><strong></strong>`;
+		caption.querySelector('strong')!.textContent = slide.title || `Untitled slide ${index + 1}`;
+		button.append(preview, caption);
+		button.addEventListener('click', () => void selectSlide(slide.id));
+		slideList.append(button);
+		void renderThumbnail(slide, preview, livePreview);
+	});
+	if (restoreFocus) {
+		slideList.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true });
+	}
+}
+
+async function renderThumbnail(slide: Slide, preview: HTMLElement, target: HTMLElement) {
+	const key = `${slide.id}@${slide.revision}`;
+	try {
+		let html = thumbnailHtml.get(key);
+		if (!html) {
+			const response = await fetch(`${api('api/render')}?id=${encodeURIComponent(slide.id)}`, { cache: 'no-store' });
+			if (!response.ok) return;
+			html = await response.text();
+			thumbnailHtml.set(key, html);
+		}
+		const card = target.closest<HTMLElement>('.slide-card');
+		if (!target.isConnected || card?.dataset.slideId !== slide.id) return;
+		const parsed = new DOMParser().parseFromString(html, 'text/html');
+		const canvas = parsed.querySelector<HTMLElement>('.slide-canvas');
+		if (!canvas) return;
+		parsed.head.querySelectorAll('style, link[rel="stylesheet"]').forEach(ensureRenderStyle);
+		const width = project?.width || 1920;
+		const height = project?.height || 1080;
+		canvas.style.width = `${width}px`;
+		canvas.style.height = `${height}px`;
+		canvas.style.position = 'absolute';
+		canvas.style.left = '0';
+		canvas.style.top = '0';
+		canvas.style.transformOrigin = 'top left';
+		const scale = preview.clientWidth / width;
+		canvas.style.transform = `scale(${scale})`;
+		canvas.querySelectorAll('a, button, input, video, audio').forEach((element) => {
+			if (element instanceof HTMLElement) element.tabIndex = -1;
+		});
+		target.replaceChildren(canvas.cloneNode(true));
+		preview.classList.add('has-live-render');
+	} catch {
+		// A missing or temporarily invalid preview keeps the title-based fallback.
+	}
+}
+
+function updateSlideActions() {
+	addSlideButton.disabled = !project || slideMutation;
+	duplicateSlideButton.disabled = !currentState() || slideMutation;
+}
+
+function updateSlideChrome() {
+	updateSlideActions();
+	if (!project) return;
+	const index = project.slides.findIndex((slide) => slide.id === currentId);
+	const slide = currentSlide();
+	if (!slide) {
+		lastRenderRequest++;
+		slideFrame.hidden = true;
+		viewport.replaceChildren();
+		clearObjectList();
+		renderObjectList();
+		renderSlideList();
+		stageEmpty.hidden = false;
+		stageEmpty.innerHTML = '<strong>No slides yet</strong><p>Choose Add slide to begin.</p>';
+		$('#active-slide-title').textContent = 'No slide selected';
+		$('#active-index').textContent = '—';
+		presentLink.href = api('present/');
+		return;
+	}
+	$('#active-slide-title').textContent = slide.title || `Slide ${index + 1}`;
+	$('#active-index').textContent = String(index + 1).padStart(2, '0');
+	presentLink.href = `${api('present/')}#${encodeURIComponent(slide.id)}`;
+	renderSlideList();
+	updateConflictBanner();
+	updateSaveStatus();
+}
+
+function updateConflictBanner() {
+	const state = currentState();
+	conflictBanner.hidden = !state?.conflict;
+}
+
+function updateSaveStatus(state = currentState()) {
+	saveState.classList.toggle('is-saving', Boolean(state?.saving));
+	saveState.classList.toggle('is-dirty', Boolean(state?.dirty && !state?.saving && !state?.conflict));
+	saveState.classList.toggle('has-conflict', Boolean(state?.conflict));
+	if (!state) saveLabel.textContent = 'Connecting';
+	else if (state.conflict) saveLabel.textContent = 'Conflict';
+	else if (state.saving) saveLabel.textContent = 'Saving';
+	else if (state.lastError) saveLabel.textContent = 'Offline';
+	else if (state.dirty) saveLabel.textContent = 'Unsaved';
+	else saveLabel.textContent = 'Saved';
+	const saveButton = $('#save-button') as HTMLButtonElement;
+	saveButton.disabled = textEdit ? !textEdit.revision || textEdit.saving : !state?.dirty || state.saving || state.conflict;
+	updateTextEditHint();
+}
+
+async function fetchProject(): Promise<Project> {
+	const response = await fetch(api('api/project'), { cache: 'no-store' });
+	const body = await response.json();
+	if (!response.ok || body.error) throw new Error(body.error || 'Could not read the project.');
+	return body as Project;
+}
+
+async function refreshProject() {
+	if (textEdit || [...slideStates.values()].some((state) => state.saving)) return;
+	const previous = project;
+	try {
+		const latest = await fetchProject();
+		if (textEdit || project !== previous || [...slideStates.values()].some((state) => state.saving)) return;
+		if (project && latest.title === project.title && latest.width === project.width && latest.height === project.height &&
+			latest.slides.length === project.slides.length && latest.slides.every((slide, index) =>
+				slide.id === project?.slides[index].id && slide.revision === project.slides[index].revision)) return;
+		const oldCurrentRevision = currentState()?.revision;
+		installProject(latest);
+		const newState = currentState();
+		if (newState && newState.revision !== oldCurrentRevision && !newState.conflict) await renderActiveSlide();
+	} catch (error) {
+		if (!project) showStageError(error instanceof Error ? error.message : 'Unable to connect to the local editor.');
+	}
+}
+
+function showStageError(message: string) {
+	stageEmpty.hidden = false;
+	stageEmpty.innerHTML = `<strong>Project unavailable</strong><p></p>`;
+	stageEmpty.querySelector('p')!.textContent = message;
+	$('#project-title').textContent = 'Project connection unavailable';
+	updateSaveStatus(undefined);
+}
+
+async function selectSlide(id: string) {
+	if (id === currentId || !slideStates.has(id)) return;
+	if (textEdit) {
+		finishTextEditThen(() => void selectSlide(id));
+		return;
+	}
+	currentId = id;
+	selectedObjectId = '';
+	updateSlideChrome();
+	updateSelectionInspector();
+	await renderActiveSlide();
+}
+
+function navigateSlides(direction: -1 | 1, keepListFocus = false) {
+	if (!project) return;
+	const index = project.slides.findIndex((slide) => slide.id === currentId);
+	const nextSlide = project.slides[index + direction];
+	if (!nextSlide) return;
+	void selectSlide(nextSlide.id);
+	if (keepListFocus) {
+		slideList.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+	}
+}
+
+async function renderActiveSlide() {
+	const slide = currentSlide();
+	if (!slide || !project) return;
+	const requestNumber = ++lastRenderRequest;
+	clearObjectList();
+	stageEmpty.hidden = false;
+	stageEmpty.innerHTML = '<span class="loading-spinner"></span><p>Preparing your canvas</p>';
+	slideFrame.hidden = true;
+	try {
+		const response = await fetch(`${api('api/render')}?id=${encodeURIComponent(slide.id)}`, { cache: 'no-store' });
+		const html = await response.text();
+		if (!response.ok) throw new Error(html || `Renderer returned ${response.status}.`);
+		if (requestNumber !== lastRenderRequest) return;
+		const wrapper = document.createElement('div');
+		wrapper.innerHTML = html;
+		const parsed = new DOMParser().parseFromString(html, 'text/html');
+		const canvas = parsed.querySelector('.slide-canvas') || wrapper.querySelector('.slide-canvas');
+		if (!canvas) throw new Error('The renderer response did not include a .slide-canvas.');
+		parsed.head.querySelectorAll('style, link[rel="stylesheet"]').forEach(ensureRenderStyle);
+		wrapper.querySelectorAll('style, link[rel="stylesheet"]').forEach(ensureRenderStyle);
+		viewport.replaceChildren(canvas.cloneNode(true));
+		const liveCanvas = viewport.querySelector<HTMLElement>('.slide-canvas')!;
+		liveCanvas.style.width = `${project.width}px`;
+		liveCanvas.style.height = `${project.height}px`;
+		liveCanvas.style.position = 'relative';
+		liveCanvas.dataset.editorCanvas = 'true';
+		liveCanvas.querySelectorAll(canvasObjectSelector).forEach((object) => {
+			(object as HTMLElement).classList.add('editor-object');
+		});
+		for (const text of liveCanvas.querySelectorAll<HTMLElement>(textObjectSelector)) {
+			text.tabIndex = 0;
+			text.setAttribute('aria-describedby', 'text-edit-hint');
+		}
+		viewport.style.width = `${project.width}px`;
+		viewport.style.height = `${project.height}px`;
+		applyLayoutToCanvas();
+		attachCanvasInteractions(liveCanvas);
+		stageEmpty.hidden = true;
+		slideFrame.hidden = false;
+		fitCanvas();
+		renderObjectList(liveCanvas);
+		updateSelectionInspector();
+	} catch (error) {
+		if (requestNumber !== lastRenderRequest) return;
+		showStageError(error instanceof Error ? error.message : 'The slide could not be rendered.');
+		renderObjectList();
+	}
+}
+
+function ensureRenderStyle(node: Element) {
+	const key = node.tagName === 'LINK' ? (node as HTMLLinkElement).href : node.textContent || '';
+	const match = [...document.head.querySelectorAll('[data-render-style]')].some((existing) => existing.getAttribute('data-render-style') === key);
+	if (match) return;
+	const copy = node.cloneNode(true) as HTMLElement;
+	copy.setAttribute('data-render-style', key);
+	document.head.append(copy);
+}
+
+function fitCanvas() {
+	if (!project) return;
+	const rect = stageArea.getBoundingClientRect();
+	fitScale = Math.min((rect.width - 88) / project.width, (rect.height - 112) / project.height);
+	fitScale = Math.min(1, Math.max(0.08, fitScale));
+	renderCamera();
+}
+
+function stagePoint(clientX: number, clientY: number) {
+	const rect = stageArea.getBoundingClientRect();
+	return { x: clientX - rect.left, y: clientY - rect.top };
+}
+
+function stageCenter() {
+	return { x: stageArea.clientWidth / 2, y: stageArea.clientHeight / 2 };
+}
+
+function activeScale() {
+	return zoom || fitScale;
+}
+
+function positionFrame() {
+	if (!project) return;
+	const scale = activeScale();
+	const width = project.width * scale;
+	const height = project.height * scale;
+	slideFrame.style.left = `${(stageArea.clientWidth - width) / 2 + panX}px`;
+	slideFrame.style.top = `${(stageArea.clientHeight - height) / 2 + panY}px`;
+}
+
+function renderCamera() {
+	if (!project) return;
+	const scale = activeScale();
+	const width = project.width * scale;
+	const height = project.height * scale;
+	slideFrame.style.width = `${width}px`;
+	slideFrame.style.height = `${height}px`;
+	viewport.style.transform = `scale(${scale})`;
+	positionFrame();
+	$('#zoom-level').textContent = `${Math.round(scale * 100)}%`;
+	updateSelectionOverlay();
+}
+
+function setZoom(next: number, anchor = stageCenter()) {
+	if (!project || !Number.isFinite(next)) return;
+	const previousScale = activeScale();
+	const nextScale = Math.min(2, Math.max(0.08, next));
+	const previousWidth = project.width * previousScale;
+	const previousHeight = project.height * previousScale;
+	const left = (stageArea.clientWidth - previousWidth) / 2 + panX;
+	const top = (stageArea.clientHeight - previousHeight) / 2 + panY;
+	const logicalX = (anchor.x - left) / previousScale;
+	const logicalY = (anchor.y - top) / previousScale;
+	zoom = nextScale;
+	const nextWidth = project.width * nextScale;
+	const nextHeight = project.height * nextScale;
+	panX = anchor.x - logicalX * nextScale - (stageArea.clientWidth - nextWidth) / 2;
+	panY = anchor.y - logicalY * nextScale - (stageArea.clientHeight - nextHeight) / 2;
+	renderCamera();
+}
+
+function panCamera(dx: number, dy: number) {
+	if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+	panX += dx;
+	panY += dy;
+	positionFrame();
+}
+
+function handleStageWheel(event: WheelEvent) {
+	if (event.metaKey || event.ctrlKey) {
+		if (slideFrame.hidden || !project || !viewport.querySelector('.slide-canvas')) return;
+		event.preventDefault();
+		if (webkitGestureStartScale !== undefined || drag?.started || stageArea.classList.contains('is-panning')) {
+			// WebKit can emit both gesture events and wheel events for one pinch.
+			return;
+		}
+		const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+			: event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? slideFrame.clientHeight : 1;
+		const delta = Number(event.deltaY) * unit;
+		if (!Number.isFinite(delta) || delta === 0) return;
+		const pinchGain = event.ctrlKey && !event.metaKey && !physicalControlDown ? TRACKPAD_PINCH_GAIN : 1;
+		const next = activeScale() * Math.exp(-delta * 0.0015 * pinchGain);
+		if (Number.isFinite(next)) setZoom(next, stagePoint(event.clientX, event.clientY));
+		return;
+	}
+	if (event.shiftKey || event.altKey || slideFrame.hidden || !project || !viewport.querySelector('.slide-canvas') || textEdit) return;
+	const target = eventTargetElement(event);
+	if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')) return;
+	if (webkitGestureStartScale !== undefined || drag?.started || stageArea.classList.contains('is-panning')) return;
+	const xUnit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+		: event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? stageArea.clientWidth : 1;
+	const yUnit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+		: event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? stageArea.clientHeight : 1;
+	const dx = Number(event.deltaX) * xUnit;
+	const dy = Number(event.deltaY) * yUnit;
+	if (!Number.isFinite(dx) || !Number.isFinite(dy) || (!dx && !dy)) return;
+	event.preventDefault();
+	panCamera(-dx, -dy);
+}
+
+function zoomFromWebKitGesture(event: Event) {
+	const gesture = event as Event & { scale?: number };
+	if (event.type === 'gestureend') {
+		if (webkitGestureStartScale !== undefined) event.preventDefault();
+		webkitGestureStartScale = undefined;
+		return;
+	}
+	if (slideFrame.hidden || !project || !viewport.querySelector('.slide-canvas') || drag?.started || stageArea.classList.contains('is-panning')) return;
+	event.preventDefault();
+	if (event.type === 'gesturestart') {
+		webkitGestureStartScale = activeScale();
+		return;
+	}
+	const gestureScale = Number(gesture.scale);
+	if (webkitGestureStartScale !== undefined && Number.isFinite(gestureScale) && gestureScale > 0) {
+		const next = webkitGestureStartScale * gestureScale ** TRACKPAD_PINCH_GAIN;
+		const point = event as Event & { clientX?: number; clientY?: number };
+		const anchor = Number.isFinite(point.clientX) && Number.isFinite(point.clientY)
+			? stagePoint(point.clientX!, point.clientY!) : stageCenter();
+		if (Number.isFinite(next)) setZoom(next, anchor);
+	}
+}
+
+function setFitZoom() {
+	zoom = 0;
+	panX = 0;
+	panY = 0;
+	fitCanvas();
+}
+
+function selectedElement() {
+	const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
+	if (!canvas || !selectedObjectId) return null;
+	return [...canvas.querySelectorAll<HTMLElement>(canvasObjectSelector)].find((element) => canvasObjectId(element) === selectedObjectId) || null;
+}
+
+function clearObjectList() {
+	if (!objectList) return;
+	const active = document.activeElement;
+	if (active instanceof HTMLElement && objectList.contains(active)) {
+		objectListFocusId = active.dataset.listObjectId;
+	}
+	objectButtons.clear();
+	pressedObjectButton = undefined;
+	objectList.setAttribute('aria-busy', 'true');
+	objectList.replaceChildren();
+	if (objectListEmpty) objectListEmpty.hidden = true;
+}
+
+function renderObjectList(canvas?: HTMLElement) {
+	if (!objectList) return;
+	for (const object of canvas?.querySelectorAll<HTMLElement>(canvasObjectSelector) ?? []) {
+		const id = canvasObjectId(object);
+		if (!id || objectButtons.has(id)) continue;
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.className = 'object-list-item';
+		button.dataset.listObjectId = id;
+		button.setAttribute('aria-pressed', 'false');
+		const name = object.getAttribute('alt') || (object.matches('table') ? 'Table' : readableObjectName(object));
+		button.textContent = name;
+		button.title = name;
+		objectButtons.set(id, button);
+	}
+	objectList.replaceChildren(...objectButtons.values());
+	objectList.setAttribute('aria-busy', 'false');
+	if (objectListEmpty) objectListEmpty.hidden = objectButtons.size > 0;
+	if (objectListFocusId && !textEdit && document.activeElement === document.body) {
+		const focusTarget = objectButtons.get(objectListFocusId) ?? objectButtons.values().next().value;
+		focusTarget?.focus({ preventScroll: true });
+	}
+	objectListFocusId = undefined;
+}
+
+function syncObjectListSelection() {
+	const button = objectButtons.get(selectedObjectId);
+	if (button === pressedObjectButton) return;
+	pressedObjectButton?.setAttribute('aria-pressed', 'false');
+	button?.setAttribute('aria-pressed', 'true');
+	pressedObjectButton = button;
+}
+
+function measureElement(element: HTMLElement): Box {
+	const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
+	const canvasRect = canvas?.getBoundingClientRect();
+	const rect = element.getBoundingClientRect();
+	const scale = canvasRect && project ? canvasRect.width / project.width || 1 : 1;
+	return {
+		x: canvasRect ? (rect.left - canvasRect.left) / scale : element.offsetLeft,
+		y: canvasRect ? (rect.top - canvasRect.top) / scale : element.offsetTop,
+		width: rect.width / scale || element.offsetWidth,
+		height: rect.height / scale || element.offsetHeight,
+	};
+}
+
+function objectLayout(objectId = selectedObjectId): LayoutObject {
+	const layout = currentLayout();
+	if (!layout) return {};
+	return layout.objects[objectId] || (layout.objects[objectId] = {});
+}
+
+function applyLayoutToCanvas() {
+	const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
+	const layout = currentLayout();
+	if (!canvas || !layout) return;
+	for (const element of canvas.querySelectorAll<HTMLElement>('[data-object-id]')) {
+		const id = element.dataset.objectId;
+		if (!id) continue;
+		const spec = layout.objects[id];
+		if (!spec) continue;
+		if (spec.position) {
+			element.style.position = element.dataset.markdownPlacement ? 'relative' : 'absolute';
+			element.style.left = `${spec.position.x}px`;
+			element.style.top = `${spec.position.y}px`;
+		}
+		if (spec.size) {
+			element.style.width = `${spec.size.width}px`;
+			element.style.height = `${spec.size.height}px`;
+		}
+		if (spec.rotation !== undefined) element.style.rotate = `${spec.rotation}deg`;
+		if (spec.zIndex !== undefined) element.style.zIndex = String(spec.zIndex);
+		if (spec.style) {
+			for (const [property, value] of Object.entries(spec.style)) {
+				const cssName = property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+				const unitless = /^(opacity|z-index|font-weight|line-height|flex|order|zoom)$/i.test(cssName);
+				const cssValue = typeof value === 'number' && !unitless ? `${value}px` : String(value);
+				element.style.setProperty(cssName, cssValue);
+			}
+		}
+	}
+	updateSelectionOverlay();
+}
+
+function attachCanvasInteractions(canvas: HTMLElement) {
+	canvas.addEventListener('pointerdown', onCanvasPointerDown);
+	canvas.addEventListener('focusin', (event) => {
+		const text = eventTargetElement(event)?.closest<HTMLElement>(textObjectSelector);
+		const id = canvasObjectId(text);
+		if (textEdit || !id || selectedObjectId === id) return;
+		selectedObjectId = id;
+		updateSelectionInspector();
+	});
+	canvas.addEventListener('dblclick', (event) => {
+		const object = eventTargetElement(event)?.closest<HTMLElement>(canvasObjectSelector);
+		if (!object?.matches(textObjectSelector)) return;
+		event.preventDefault();
+		void openTextEditor(object);
+	});
+	canvas.addEventListener('keydown', (event) => {
+		const object = eventTargetElement(event);
+		if (event.key !== 'Enter' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+			!(object instanceof HTMLElement) || !object.matches(textObjectSelector)) return;
+		event.preventDefault();
+		void openTextEditor(object);
+	});
+	canvas.addEventListener('click', (event) => {
+		if (event.detail !== 0 || textEdit || !eventTargetElement(event)?.closest('[data-editor-move-table]')) return;
+		const tableId = selectedMarkdownTable()?.dataset.objectId;
+		if (tableId) selectCanvasObject(tableId);
+	});
+	canvas.addEventListener('pointermove', (event) => {
+		const target = eventTargetElement(event);
+		if (target?.closest(canvasObjectSelector)) canvas.classList.add('is-object-hovered');
+		else canvas.classList.remove('is-object-hovered');
+	});
+}
+
+function eventTargetElement(event: Event | null): Element | null {
+	return event?.target instanceof Element ? event.target : null;
+}
+
+function selectCanvasObject(id: string) {
+	selectedObjectId = id;
+	const object = selectedElement();
+	if (object) {
+		if (!object.hasAttribute('tabindex')) object.tabIndex = -1;
+		object.focus({ preventScroll: true });
+	} else if (document.activeElement instanceof HTMLElement && viewport.contains(document.activeElement)) {
+		document.activeElement.blur();
+	}
+	updateSelectionInspector();
+}
+
+function bringSelectedObjectIntoView() {
+	const object = selectedElement();
+	if (!object) return;
+	const stage = stageArea.getBoundingClientRect();
+	const box = object.getBoundingClientRect();
+	let dx = 0;
+	let dy = 0;
+	if (box.right <= stage.left || box.left >= stage.right) dx = (stage.left + stage.right - box.left - box.right) / 2;
+	if (box.bottom <= stage.top || box.top >= stage.bottom) dy = (stage.top + stage.bottom - box.top - box.bottom) / 2;
+	if (dx || dy) panCamera(dx, dy);
+}
+
+function selectedMarkdownTable() {
+	return selectedElement()?.closest<HTMLElement>('table[data-markdown-placement]');
+}
+
+function onCanvasPointerDown(event: PointerEvent) {
+	if (textEdit || !event.isPrimary || event.button !== 0) return;
+	const target = event.target instanceof Element ? event.target : null;
+	if (!target) return;
+	if (target.closest('[data-editor-move-table]')) {
+		const id = selectedMarkdownTable()?.dataset.objectId;
+		if (!id) return;
+		selectCanvasObject(id);
+		beginPointerAction(event, 'move', id);
+		return;
+	}
+	if (target.closest('[data-editor-resize-handle]')) {
+		if (!selectedObjectId) return;
+		beginPointerAction(event, 'resize', selectedObjectId);
+		return;
+	}
+	const object = target.closest<HTMLElement>(canvasObjectSelector);
+	const id = canvasObjectId(object);
+	if (!id) return;
+	selectCanvasObject(id);
+	if (object?.dataset.objectId) beginPointerAction(event, 'move', id);
+	else event.preventDefault();
+}
+
+function beginPointerAction(event: PointerEvent, mode: DragState['mode'], objectId: string) {
+	const state = currentState();
+	const element = selectedElement();
+	const canvas = element?.closest<HTMLElement>('.slide-canvas');
+	if (!state || !element || !canvas) return;
+	event.preventDefault();
+	window.clearTimeout(state.saveTimer);
+	const canvasBox = measureElement(element);
+	const position = currentLayout()?.objects[objectId]?.position;
+	const box = { ...canvasBox, ...(position ?? (element.dataset.markdownPlacement ? { x: 0, y: 0 } : {})) };
+	const targets = mode === 'move' ? [...canvas.querySelectorAll<HTMLElement>('[data-object-id]')]
+		.filter((peer) => !peer.contains(element) && !element.contains(peer) && peer.getClientRects().length > 0)
+		.map(measureElement) : [];
+	drag = {
+		slide: state,
+		mode,
+		pointerId: event.pointerId,
+		objectId,
+		startX: event.clientX,
+		startY: event.clientY,
+		box,
+		canvasBox,
+		targets,
+		canvas,
+		started: false,
+	};
+	window.addEventListener('pointermove', onPointerMove);
+	window.addEventListener('pointerup', onPointerUp);
+	window.addEventListener('pointercancel', onPointerUp);
+}
+
+function onPointerMove(event: PointerEvent) {
+	if (!drag || event.pointerId !== drag.pointerId || !project || !currentState()) return;
+	if (!drag.canvas.isConnected || drag.canvas.dataset.slideId !== currentId) {
+		onPointerUp(event);
+		return;
+	}
+	const pointerX = event.clientX - drag.startX;
+	const pointerY = event.clientY - drag.startY;
+	if (!drag.started) {
+		if (Math.hypot(pointerX, pointerY) < 3) return;
+		drag.started = true;
+		document.body.classList.add('is-dragging-canvas');
+	}
+	const scale = drag.canvas.getBoundingClientRect().width / project.width || 1;
+	const dx = pointerX / scale;
+	const dy = pointerY / scale;
+	const spec = objectLayout(drag.objectId);
+	if (drag.mode === 'move') {
+		const movingBox = { ...drag.canvasBox, x: drag.canvasBox.x + dx, y: drag.canvasBox.y + dy };
+		const snapped = snapBox(movingBox, drag.targets, project, 6 / scale);
+		spec.position = {
+			x: Math.round(drag.box.x + snapped.x - drag.canvasBox.x),
+			y: Math.round(drag.box.y + snapped.y - drag.canvasBox.y),
+		};
+		showSnapGuides(drag.canvas, snapped, scale);
+	} else {
+		spec.size = { width: Math.max(24, Math.round(drag.box.width + dx)), height: Math.max(24, Math.round(drag.box.height + dy)) };
+	}
+	markLayoutChanged();
+}
+
+function onPointerUp(event: PointerEvent) {
+	if (!drag || event.pointerId !== drag.pointerId) return;
+	const { slide } = drag;
+	drag.canvas.querySelectorAll('.editor-snap-guide').forEach((guide) => guide.remove());
+	drag = null;
+	document.body.classList.remove('is-dragging-canvas');
+	window.removeEventListener('pointermove', onPointerMove);
+	window.removeEventListener('pointerup', onPointerUp);
+	window.removeEventListener('pointercancel', onPointerUp);
+	scheduleLayoutSave(slide);
+}
+
+function showSnapGuides(canvas: HTMLElement, result: SnapResult, scale: number) {
+	for (const [axis, coordinate] of [['x', result.guideX], ['y', result.guideY]] as const) {
+		let guide = canvas.querySelector<HTMLElement>(`.editor-snap-guide[data-axis="${axis}"]`);
+		if (coordinate === undefined) {
+			guide?.remove();
+			continue;
+		}
+		if (!guide) {
+			guide = document.createElement('div');
+			guide.className = 'editor-snap-guide';
+			guide.dataset.axis = axis;
+			guide.setAttribute('aria-hidden', 'true');
+			canvas.append(guide);
+		}
+		guide.style.setProperty('--guide-position', `${coordinate}px`);
+		guide.style.setProperty('--guide-width', `${1 / scale}px`);
+	}
+}
+
+function markLayoutChanged() {
+	const state = currentState();
+	if (!state) return;
+	state.dirty = true;
+	state.lastError = undefined;
+	state.epoch += 1;
+	applyLayoutToCanvas();
+	updateSelectionInspector();
+	updateSaveStatus(state);
+	scheduleLayoutSave(state);
+}
+
+function scheduleLayoutSave(state: SlideState) {
+	window.clearTimeout(state.saveTimer);
+	if (!state.dirty || state.conflict || state.lastError || state.saving ||
+		drag?.slide === state || textEdit?.slideId === state.slide.id) return;
+	state.saveTimer = window.setTimeout(() => {
+		if (slideStates.get(state.slide.id) !== state) return;
+		if (slideMutation || textEdit || [...slideStates.values()].some((slide) => slide.saving)) {
+			scheduleLayoutSave(state);
+			return;
+		}
+		void saveLayout(state);
+	}, 450);
+}
+
+async function saveLayout(state = currentState()) {
+	if (!state || !state.dirty || state.conflict) return;
+	window.clearTimeout(state.saveTimer);
+	if (state.saving) {
+		state.queued = true;
+		await state.savePromise;
+		if (state.dirty && !state.conflict) await saveLayout(state);
+		return;
+	}
+	state.saving = true;
+	state.queued = false;
+	const payloadLayout = clone(state.draft);
+	const epoch = state.epoch;
+	const revision = state.revision;
+	updateSaveStatus();
+	const operation = (async () => {
+	try {
+		const response = await fetch(api('api/layout'), {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ id: state.slide.id, revision, layout: payloadLayout }),
+		});
+		const body = await response.json();
+		if (response.status === 409) {
+			state.conflict = true;
+			state.lastError = body.error || 'The slide changed elsewhere.';
+			try {
+				const latest = await fetchProject();
+				const remote = latest.slides.find((slide) => slide.id === state.slide.id);
+				if (remote) state.remoteSlide = remote;
+				project = normalizeProject(latest);
+			} catch { /* Keep the local draft available if the server is offline. */ }
+			return;
+		}
+		if (!response.ok || body.error) throw new Error(body.error || 'Could not save layout.');
+		const updatedProject = normalizeProject(body as Project);
+		const updatedSlide = updatedProject.slides.find((slide) => slide.id === state.slide.id);
+		const sourceChanged = updatedSlide && updatedSlide.source !== state.slide.source;
+		project = updatedProject;
+		if (updatedSlide) {
+			state.slide = updatedSlide;
+			state.revision = updatedSlide.revision;
+			state.baseLayout = clone(payloadLayout);
+		}
+		state.dirty = state.epoch !== epoch;
+		state.lastError = undefined;
+		renderSlideList();
+		updateSlideChrome();
+		if (sourceChanged && currentId === state.slide.id && !drag) await renderActiveSlide();
+	} catch (error) {
+		state.lastError = error instanceof Error ? error.message : 'Could not save layout.';
+	} finally {
+		state.saving = false;
+		updateSaveStatus();
+		if (state.slide.id === currentId) updateConflictBanner();
+		if (state.dirty && !state.conflict && state.queued) {
+			state.queued = false;
+			await saveLayout(state);
+		} else scheduleLayoutSave(state);
+	}
+	})();
+	state.savePromise = operation;
+	await operation;
+}
+
+function updateSelectionInspector() {
+	const selected = selectedElement();
+	const hasSelection = Boolean(selected && selectedObjectId);
+	updateTextEditHint(selected);
+	objectProperties.hidden = !hasSelection;
+	noSelection.hidden = hasSelection;
+	slideProperties.hidden = hasSelection;
+	if (!selected || !hasSelection) {
+		selectedObjectId = '';
+		viewport.querySelector('.editor-selection-overlay')?.remove();
+		syncObjectListSelection();
+		return;
+	}
+	const state = currentState();
+	const spec = state?.draft.objects[selectedObjectId] || {};
+	const box = measureElement(selected);
+	$('#object-name').textContent = readableObjectName(selected).slice(0, 28);
+	$('#object-id').textContent = selectedObjectId;
+	const isText = selected.matches(textObjectSelector);
+	$('#layout-fields').hidden = !selected.dataset.objectId;
+	$('#free-layout-fields').hidden = Boolean(selected.dataset.markdownPlacement);
+	$('#position-label').textContent = selected.dataset.markdownPlacement ? 'Offset' : 'Position';
+	$('#object-kind').textContent = selected.dataset.textKind === 'tableCell' ? 'CELL' : selected.tagName === 'IMG' ? 'IMAGE' : isText ? 'TEXT' : 'OBJECT';
+	$('#object-symbol').textContent = selected.tagName === 'IMG' ? '▧' : 'T';
+	setInputValue('#position-x', spec.position?.x ?? (selected.dataset.markdownPlacement ? 0 : Math.round(box.x)));
+	setInputValue('#position-y', spec.position?.y ?? (selected.dataset.markdownPlacement ? 0 : Math.round(box.y)));
+	setInputValue('#size-width', spec.size?.width ?? Math.round(box.width));
+	setInputValue('#size-height', spec.size?.height ?? Math.round(box.height));
+	setInputValue('#rotation', spec.rotation ?? (parseFloat(selected.style.rotate) || 0));
+	updateSelectionOverlay();
+	syncObjectListSelection();
+}
+
+function updateTextEditHint(selected = selectedElement()) {
+	const state = currentState();
+	textEditHint.hidden = !selected?.matches(textObjectSelector);
+	textEditHint.textContent = 'Double-click the text or press Enter to edit.';
+	if (textEdit) {
+		const kind = selected?.dataset.textKind;
+		if (kind === 'tableCell') textEditHint.textContent = 'Enter to save · Tab / Shift+Tab to move between cells · Esc to cancel';
+		else if (kind !== 'heading') textEditHint.textContent = 'Enter to save · Shift+Enter for a new line · Esc to cancel';
+		else textEditHint.textContent = 'Enter to save · Esc to cancel';
+	}
+	else if (state?.saving || state?.conflict) {
+		textEditHint.textContent = 'Resolve layout changes before editing text.';
+	} else if (selected?.dataset.textKind === 'tableCell') {
+		textEditHint.textContent = 'Double-click to edit the cell. Drag the table handle to move the table.';
+	}
+	for (const field of objectProperties.querySelectorAll('input')) field.disabled = Boolean(textEdit);
+}
+
+function setTextMessage(element: HTMLElement, message = '') {
+	element.textContent = message;
+	element.hidden = !message;
+}
+
+function createInlineTextField(object: HTMLElement, value: string, runs?: InlineTextRun[]) {
+	const canvas = viewport.querySelector<HTMLElement>('.slide-canvas')!;
+	const box = measureElement(object);
+	const appearance = getComputedStyle(object);
+	const input = runs ? document.createElement('div') : document.createElement('textarea');
+	input.className = 'editor-inline-text';
+	input.setAttribute('aria-label', 'Text');
+	input.setAttribute('aria-describedby', 'text-edit-hint text-editor-error');
+	if (input instanceof HTMLTextAreaElement) input.value = value;
+	else if (runs) {
+		input.contentEditable = 'true';
+		input.setAttribute('role', 'textbox');
+		input.setAttribute('aria-multiline', 'true');
+		mountRichText(input, runs);
+	}
+	Object.assign(input.style, {
+		left: `${box.x}px`,
+		top: `${box.y}px`,
+		width: `${Math.max(1, box.width || 120)}px`,
+		backgroundColor: appearance.backgroundColor,
+		color: appearance.color,
+		direction: appearance.direction,
+		fontFamily: appearance.fontFamily,
+		fontSize: appearance.fontSize,
+		fontStyle: appearance.fontStyle,
+		fontWeight: appearance.fontWeight,
+		letterSpacing: appearance.letterSpacing,
+		lineHeight: appearance.lineHeight,
+		padding: appearance.padding,
+		textAlign: appearance.textAlign,
+		textTransform: appearance.textTransform,
+	});
+	object.classList.add('editor-text-source');
+	canvas.append(input);
+	const fitText = () => {
+		const previousScroll = input.scrollTop;
+		input.style.height = '0px';
+		input.style.height = `${Math.max(box.height, Math.min(input.scrollHeight, canvas.clientHeight - box.y))}px`;
+		input.scrollTop = previousScroll;
+	};
+	input.addEventListener('input', fitText);
+	fitText();
+	input.focus({ preventScroll: true });
+	if (input instanceof HTMLTextAreaElement) input.setSelectionRange(value.length, value.length);
+	else document.getSelection()?.collapse(input, input.childNodes.length);
+	return input;
+}
+
+function endTextEdit(restoreFocus = true) {
+	const session = textEdit;
+	if (!session) return;
+	textEdit = undefined;
+	session.input?.remove();
+	session.object.classList.remove('editor-text-source');
+	setTextMessage(textStatus);
+	setTextMessage(textError);
+	updateSaveStatus();
+	updateSelectionOverlay();
+	const state = slideStates.get(session.slideId);
+	if (state) scheduleLayoutSave(state);
+	if (restoreFocus) session.object.focus({ preventScroll: true });
+}
+
+function finishTextEditThen(action: () => void) {
+	const session = textEdit;
+	if (!session) return;
+	if (!session.input) {
+		endTextEdit(false);
+		action();
+		return;
+	}
+	if (!session.revision) {
+		session.input.focus({ preventScroll: true });
+		return;
+	}
+	session.afterSave = action;
+	void saveText();
+}
+
+async function openTextEditor(object: HTMLElement) {
+	const state = currentState();
+	const selectionId = canvasObjectId(object);
+	if (!selectionId || !state || slideFrame.hidden || textEdit || state.conflict || slideMutation) return;
+	if (state.saving) {
+		await state.savePromise;
+		const selected = selectedElement();
+		if (state !== currentState() || selectedObjectId !== selectionId || !selected?.matches(textObjectSelector) ||
+			textEdit || slideFrame.hidden || state.saving || state.conflict || slideMutation) return;
+		object = selected;
+	}
+	window.clearTimeout(state.saveTimer);
+	const id = object.dataset.textTarget ?? selectionId;
+	selectedObjectId = selectionId;
+	const session: TextEditSession = { slideId: state.slide.id, objectId: id, object, saving: false };
+	textEdit = session;
+	updateSelectionInspector();
+	setTextMessage(textError);
+	setTextMessage(textStatus, 'Loading text…');
+	try {
+		const query = new URLSearchParams({ id: session.slideId, objectId: session.objectId });
+		const response = await fetch(`${api('api/text')}?${query}`, { cache: 'no-store' });
+		const body = await response.json().catch(() => null) as { text?: unknown; revision?: unknown; runs?: InlineTextRun[]; error?: string } | null;
+		if (textEdit !== session) return;
+		if (!response.ok || typeof body?.text !== 'string' || typeof body.revision !== 'string') {
+			throw new Error(body?.error || 'Could not load the editable text.');
+		}
+		if (state.dirty && body.revision !== state.revision) {
+			endTextEdit();
+			setTextMessage(textError, 'This slide changed on disk. Resolve the layout conflict before editing text.');
+			void refreshProject();
+			return;
+		}
+		session.input = createInlineTextField(object, body.text, body.runs);
+		session.revision = body.revision;
+		updateSaveStatus();
+		setTextMessage(textStatus);
+	} catch (error) {
+		if (textEdit !== session) return;
+		endTextEdit();
+		setTextMessage(textError, error instanceof Error ? error.message : 'Could not load the editable text.');
+	}
+}
+
+async function saveText() {
+	const session = textEdit;
+	const input = session?.input;
+	if (!session?.revision || !input || session.saving) return;
+	session.saving = true;
+	const runs = input instanceof HTMLTextAreaElement ? undefined : readRichText(input);
+	const text = input instanceof HTMLTextAreaElement ? input.value : runs!.map((run) => run.text).join('');
+	if (input instanceof HTMLTextAreaElement) input.readOnly = true;
+	else input.contentEditable = 'false';
+	updateSaveStatus();
+	setTextMessage(textError);
+	setTextMessage(textStatus, 'Saving text…');
+	try {
+		const response = await fetch(api('api/text'), {
+			method: 'PUT',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ id: session.slideId, objectId: session.objectId, revision: session.revision, text, runs }),
+		});
+		const body = await response.json().catch(() => null) as (Project & { error?: string }) | null;
+		if (response.status === 409) {
+			session.revision = undefined;
+			throw new Error('This slide changed on disk. Copy your text, then press Esc and reopen it to load the latest version.');
+		}
+		if (!response.ok || !body || body.error) throw new Error(body?.error || 'Could not save the text.');
+		installProject(body, session.slideId);
+		if (currentId === session.slideId) await renderActiveSlide();
+		const afterSave = session.afterSave;
+		endTextEdit(false);
+		if (afterSave) afterSave();
+		else selectedElement()?.focus({ preventScroll: true });
+		showToast('Text saved');
+	} catch (error) {
+		session.afterSave = undefined;
+		setTextMessage(textError, error instanceof Error ? error.message : 'Could not save the text.');
+	} finally {
+		if (textEdit === session) {
+			session.saving = false;
+			if (input instanceof HTMLTextAreaElement) input.readOnly = false;
+			else input.contentEditable = 'true';
+			input.focus({ preventScroll: true });
+			updateSaveStatus();
+			setTextMessage(textStatus);
+		}
+	}
+}
+
+function readableObjectName(element: HTMLElement) {
+	const text = (element.getAttribute('aria-label') || element.textContent || '').replace(/\s+/g, ' ').trim();
+	return text || (element.tagName === 'IMG' ? 'Image' : 'Text object');
+}
+
+function setInputValue(selector: string, value: number) {
+	const input = $(selector) as HTMLInputElement;
+	if (document.activeElement !== input) input.value = String(Math.round(value));
+}
+
+function updateSelectionOverlay() {
+	const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
+	const selected = selectedElement();
+	if (!canvas || !selected || !project) {
+		canvas?.querySelector('.editor-selection-overlay')?.remove();
+		return;
+	}
+	let overlay = canvas.querySelector<HTMLElement>('.editor-selection-overlay');
+	if (!overlay) {
+		overlay = document.createElement('div');
+		overlay.className = 'editor-selection-overlay';
+		overlay.innerHTML = '<span class="selection-tag"></span><button class="editor-resize-handle" type="button" data-editor-resize-handle aria-label="Resize selected object" title="Resize selected object"></button><button class="editor-table-move-handle" type="button" data-editor-move-table aria-label="Move table" title="Move table">✥</button>';
+		canvas.append(overlay);
+	}
+	const box = measureElement(selected);
+	overlay.style.left = `${box.x}px`;
+	overlay.style.top = `${box.y}px`;
+	overlay.style.width = `${box.width}px`;
+	overlay.style.height = `${box.height}px`;
+	overlay.querySelector('.selection-tag')!.textContent = selected.dataset.textKind === 'tableCell' ? 'Cell' : selected.matches('table') ? 'Table' : selected.dataset.textTarget ? 'Text' : selectedObjectId;
+	overlay.querySelector<HTMLElement>('[data-editor-resize-handle]')!.hidden = !selected.dataset.objectId || Boolean(selected.dataset.markdownPlacement);
+	overlay.querySelector<HTMLElement>('[data-editor-move-table]')!.hidden = !selectedMarkdownTable() || Boolean(textEdit);
+}
+
+function updateObjectFromInput(event: Event) {
+	if (textEdit) return;
+	const target = event.target as HTMLInputElement;
+	if (!selectedObjectId || target.value === '' || !Number.isFinite(Number(target.value))) return;
+	const value = Number(target.value);
+	const spec = objectLayout();
+	const selected = selectedElement()!;
+	const initialPosition = () => selected.dataset.markdownPlacement ? { x: 0, y: 0 } : measureElement(selected);
+	switch (target.id) {
+		case 'position-x': spec.position = { x: value, y: (spec.position ?? initialPosition()).y }; break;
+		case 'position-y': spec.position = { x: (spec.position ?? initialPosition()).x, y: value }; break;
+		case 'size-width': spec.size = { ...(spec.size || { width: measureElement(selectedElement()!).width, height: measureElement(selectedElement()!).height }), width: Math.max(1, value) }; break;
+		case 'size-height': spec.size = { ...(spec.size || { width: measureElement(selectedElement()!).width, height: measureElement(selectedElement()!).height }), height: Math.max(1, value) }; break;
+		case 'rotation': spec.rotation = value; break;
+	}
+	markLayoutChanged();
+}
+
+async function insertEditorSlide(mode: 'add' | 'duplicate') {
+	const state = currentState();
+	if (!project || slideMutation || (mode === 'duplicate' && !state)) return;
+	if (textEdit) {
+		finishTextEditThen(() => void insertEditorSlide(mode));
+		return;
+	}
+	slideMutation = true;
+	updateSlideActions();
+	const failure = mode === 'duplicate' ? 'Could not duplicate slide.' : 'Could not add slide.';
+	try {
+		await Promise.all([...slideStates.values()].map((slide) => slide.saving ? slide.savePromise : undefined));
+		if (mode === 'duplicate' && state?.dirty) {
+			await saveLayout(state);
+			if (state.dirty) throw new Error(state.lastError || failure);
+		}
+		const duplicate = mode === 'duplicate' && state;
+		const response = await fetch(api(duplicate ? 'api/duplicate' : 'api/slides'), {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(duplicate
+				? { id: duplicate.slide.id, revision: duplicate.revision }
+				: { afterId: state?.slide.id }),
+		});
+		const body = await response.json();
+		if (response.status === 409) await refreshProject();
+		if (!response.ok || body.error) throw new Error(body.error || failure);
+		installProject(body.project as Project);
+		const newId = String(body.id || '');
+		if (!slideStates.has(newId)) throw new Error(failure);
+		currentId = newId;
+		selectedObjectId = '';
+		updateSlideChrome();
+		await renderActiveSlide();
+		showToast(duplicate ? 'Slide duplicated' : 'Slide added');
+	} catch (error) {
+		showToast(error instanceof Error ? error.message : failure);
+	} finally {
+		slideMutation = false;
+		updateSlideActions();
+	}
+}
+
+async function reloadExternal() {
+	const state = currentState();
+	if (!state) return;
+	const remote = state.remoteSlide || (await fetchProject()).slides.find((slide) => slide.id === state.slide.id);
+	if (!remote) return;
+	state.slide = remote;
+	state.revision = remote.revision;
+	state.baseLayout = emptyLayout(remote.layout);
+	state.draft = clone(state.baseLayout);
+	state.dirty = false;
+	state.epoch += 1;
+	state.conflict = false;
+	state.remoteSlide = undefined;
+	state.lastError = undefined;
+	project = await fetchProject().catch(() => project);
+	if (project) project = normalizeProject(project);
+	updateSlideChrome();
+	applyLayoutToCanvas();
+	await renderActiveSlide();
+	showToast('External changes loaded');
+}
+
+async function keepLocalLayout() {
+	const state = currentState();
+	if (!state?.remoteSlide) return;
+	state.revision = state.remoteSlide.revision;
+	state.slide = state.remoteSlide;
+	state.baseLayout = emptyLayout(state.remoteSlide.layout);
+	state.remoteSlide = undefined;
+	state.conflict = false;
+	state.lastError = undefined;
+	state.dirty = true;
+	updateConflictBanner();
+	await saveLayout(state);
+}
+
+function showToast(message: string) {
+	toast.textContent = message;
+	toast.classList.add('is-visible');
+	window.clearTimeout(toastTimer);
+	toastTimer = window.setTimeout(() => toast.classList.remove('is-visible'), 2600);
+}
+
+function pollExternalChanges() {
+	if (document.visibilityState !== 'visible') return;
+	void refreshProject();
+}
+
+stageArea.addEventListener('pointerdown', (event) => {
+	if (!event.isPrimary || event.button !== 0) return;
+	const target = eventTargetElement(event);
+	if (textEdit) {
+		textEdit.outsidePointerDown = target && !textEdit.input?.contains(target)
+			? { x: event.clientX, y: event.clientY } : undefined;
+		return;
+	}
+	if (!target?.closest(`${canvasObjectSelector}, [data-editor-resize-handle], [data-editor-move-table]`)) selectCanvasObject('');
+});
+
+stageArea.addEventListener('pointercancel', (event) => {
+	if (textEdit && event.isPrimary) textEdit.outsidePointerDown = undefined;
+});
+
+stageArea.addEventListener('click', (event) => {
+	const target = eventTargetElement(event);
+	if (!textEdit || !target || event.button !== 0 || event.detail === 0) return;
+	const start = textEdit.outsidePointerDown;
+	textEdit.outsidePointerDown = undefined;
+	if (!start || textEdit.input?.contains(target) || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
+	const object = target.closest<HTMLElement>(canvasObjectSelector);
+	const id = canvasObjectId(object) ?? (target.closest('[data-editor-resize-handle]') ? selectedObjectId : '');
+	event.preventDefault();
+	finishTextEditThen(() => selectCanvasObject(id));
+});
+
+objectList?.addEventListener('click', (event) => {
+	const button = eventTargetElement(event)?.closest<HTMLButtonElement>('button.object-list-item');
+	const id = button?.dataset.listObjectId;
+	if (!id) return;
+	if (textEdit) {
+		finishTextEditThen(() => {
+			selectCanvasObject(id);
+			bringSelectedObjectIntoView();
+		});
+		return;
+	}
+	selectCanvasObject(id);
+	bringSelectedObjectIntoView();
+});
+
+addSlideButton.addEventListener('click', () => void insertEditorSlide('add'));
+duplicateSlideButton.addEventListener('click', () => void insertEditorSlide('duplicate'));
+$('#save-button').addEventListener('click', () => {
+	if (textEdit) void saveText();
+	else void saveLayout();
+});
+$('#keep-local').addEventListener('click', () => void keepLocalLayout());
+$('#reload-external').addEventListener('click', () => void reloadExternal());
+$('#zoom-in').addEventListener('click', () => setZoom(activeScale() * 1.12));
+$('#zoom-out').addEventListener('click', () => setZoom(activeScale() / 1.12));
+$('#fit-canvas').addEventListener('click', setFitZoom);
+stageArea.addEventListener('wheel', handleStageWheel, { passive: false });
+stageArea.addEventListener('gesturestart', zoomFromWebKitGesture, { passive: false });
+stageArea.addEventListener('gesturechange', zoomFromWebKitGesture, { passive: false });
+stageArea.addEventListener('gestureend', zoomFromWebKitGesture, { passive: false });
+window.addEventListener('gestureend', () => { webkitGestureStartScale = undefined; });
+window.addEventListener('keydown', (event: KeyboardEvent) => {
+	if (event.key === 'Control') physicalControlDown = true;
+});
+window.addEventListener('keyup', (event: KeyboardEvent) => {
+	if (event.key === 'Control') physicalControlDown = false;
+});
+window.addEventListener('blur', () => {
+	webkitGestureStartScale = undefined;
+	physicalControlDown = false;
+});
+$('#theme-toggle').addEventListener('click', () => {
+	const nextTheme = document.documentElement.dataset.editorTheme === 'dark' ? 'light' : 'dark';
+	document.documentElement.dataset.editorTheme = nextTheme;
+	localStorage.setItem('mekurist-editor-theme', nextTheme);
+});
+['position-x', 'position-y', 'size-width', 'size-height', 'rotation'].forEach((id) => {
+	$(`#${id}`).addEventListener('input', updateObjectFromInput);
+});
+
+window.addEventListener('keydown', (event) => {
+	if (textEdit) {
+		if (event.isComposing) return;
+		if (event.target === textEdit.input && event.key === 'Tab' && textEdit.object.dataset.textKind === 'tableCell') {
+			const cells = [...(textEdit.object.closest('table')?.querySelectorAll<HTMLElement>('[data-text-kind="tableCell"]') ?? [])];
+			const next = cells[cells.indexOf(textEdit.object) + (event.shiftKey ? -1 : 1)];
+			const nextId = canvasObjectId(next);
+			if (nextId) {
+				event.preventDefault();
+				finishTextEditThen(() => {
+					selectCanvasObject(nextId);
+					const nextCell = selectedElement();
+					if (nextCell) void openTextEditor(nextCell);
+				});
+			}
+			return;
+		}
+		if (event.target === textEdit.input && textEdit.object.matches('[data-text-kind="tableCell"], [data-text-kind="heading"]') &&
+			event.key === 'Enter' && event.shiftKey) {
+			event.preventDefault();
+			return;
+		}
+		if (event.target === textEdit.input && textEdit.input instanceof HTMLDivElement &&
+			event.key === 'Enter' && event.shiftKey && !textEdit.saving) {
+			event.preventDefault();
+			insertRichText(textEdit.input, '\n');
+			return;
+		}
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			if (!textEdit.saving) {
+				endTextEdit();
+				void refreshProject();
+			}
+		} else if ((event.target === textEdit.input && event.key === 'Enter' && !event.shiftKey) ||
+			((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's')) {
+			event.preventDefault();
+			void saveText();
+		}
+		return;
+	}
+	if (event.key === 'Escape') {
+		selectedObjectId = '';
+		updateSelectionInspector();
+	}
+	if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+		event.preventDefault();
+		void saveLayout();
+		return;
+	}
+	const target = event.target;
+	if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return;
+	if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'd') {
+		event.preventDefault();
+		void insertEditorSlide('duplicate');
+	}
+	const selected = selectedElement();
+	const targetElement = target instanceof Element ? target : null;
+	const inObjectList = Boolean(targetElement?.closest('#object-list'));
+	const inSlideList = Boolean(targetElement?.closest('#slide-list'));
+	const focusedCanvasObject = targetElement?.closest<HTMLElement>('.slide-canvas [data-object-id], .slide-canvas [data-text-target]');
+	const verticalArrow = event.key === 'ArrowUp' || event.key === 'ArrowDown';
+	const focusedSelection = Boolean(focusedCanvasObject && selected && canvasObjectId(focusedCanvasObject) === selectedObjectId);
+	if (verticalArrow && inSlideList) {
+		if (!drag && !slideMutation) {
+			event.preventDefault();
+			navigateSlides(event.key === 'ArrowUp' ? -1 : 1, true);
+		}
+		return;
+	}
+	if (verticalArrow && inObjectList) return;
+	if (verticalArrow && !focusedSelection && !drag && !slideMutation) {
+		event.preventDefault();
+		navigateSlides(event.key === 'ArrowUp' ? -1 : 1);
+		return;
+	}
+	const horizontalArrow = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+	if ((!inObjectList && !inSlideList && (horizontalArrow || (verticalArrow && focusedSelection))) && selected?.dataset.objectId) {
+		event.preventDefault();
+		const step = event.shiftKey ? 10 : 1;
+		const box = measureElement(selected);
+		const spec = objectLayout();
+		const position = spec.position ?? (selected.dataset.markdownPlacement ? { x: 0, y: 0 } : { x: box.x, y: box.y });
+		spec.position = {
+			x: position.x + (event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0),
+			y: position.y + (event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0),
+		};
+		markLayoutChanged();
+	}
+});
+
+document.documentElement.dataset.editorTheme = localStorage.getItem('mekurist-editor-theme') || 'light';
+attachCanvasPan(stageArea, {
+	canPan: () => Boolean(project && currentSlide() && !slideFrame.hidden && !textEdit && !drag && !slideMutation && root.getClientRects().length),
+	onPan: panCamera,
+});
+new ResizeObserver(() => {
+	if (slideFrame.hidden) return;
+	fitCanvas();
+}).observe(stageArea);
+
+void refreshProject().then(() => {
+	window.setInterval(pollExternalChanges, 1400);
+});

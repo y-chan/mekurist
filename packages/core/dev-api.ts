@@ -1,0 +1,300 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import path from 'node:path';
+import { isIP } from 'node:net';
+import {
+  createSlide,
+  duplicateSlide,
+  ProjectStoreError,
+  readProject,
+  readSlideText,
+  saveLayout,
+  saveSlideText,
+  type Project,
+  type Slide,
+} from './project.js';
+
+export interface DevApiOptions {
+  /** Project directory. Defaults to the Vite server root. */
+  root?: string;
+  editablePluginComponents?: readonly string[];
+  /** Vite/Astro base path, such as `/mekurist/`. */
+  base?: string;
+  /** Middleware mount path when an upstream handler strips the public base. */
+  routeBase?: string;
+  /** Render one slide to HTML for the live preview endpoint. */
+  renderSlide?: (project: Project, slide: Slide, base: string) => string | Promise<string>;
+}
+
+interface ConnectLike {
+  use(handler: (request: IncomingMessage, response: ServerResponse, next: (error?: unknown) => void) => void): void;
+}
+
+interface DevServerLike {
+  config: { root: string; base?: string };
+  middlewares: ConnectLike;
+}
+
+interface VitePluginLike {
+  name: string;
+  apply: 'serve';
+  configureServer(server: DevServerLike): void;
+}
+
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+/** Vite dev-only plugin that exposes the local project read/save/duplicate API. */
+export function devApi(options: DevApiOptions = {}): VitePluginLike {
+  return {
+    name: '@mekurist/core:dev-api',
+    apply: 'serve',
+    configureServer(server) {
+      const root = path.resolve(options.root ?? server.config.root);
+      const base = normalizeBase(options.base ?? server.config.base ?? '/');
+      const basePrefix = normalizeBase(options.routeBase ?? base).slice(0, -1);
+
+      server.middlewares.use((request, response, next) => {
+        void handleRequest(request, response, next, {
+          root,
+          base,
+          basePrefix,
+          renderSlide: options.renderSlide,
+          editablePluginComponents: options.editablePluginComponents,
+        });
+      });
+    },
+  };
+}
+
+interface HandlerContext {
+  root: string;
+  base: string;
+  basePrefix: string;
+  renderSlide?: DevApiOptions['renderSlide'];
+  editablePluginComponents?: readonly string[];
+}
+
+async function handleRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  next: (error?: unknown) => void,
+  context: HandlerContext,
+): Promise<void> {
+  const rawUrl = request.url;
+  if (!rawUrl || !rawUrl.startsWith('/') || rawUrl.startsWith('//')) return next();
+
+  let url: URL;
+  try {
+    url = new URL(rawUrl, 'http://127.0.0.1');
+  } catch {
+    return next();
+  }
+
+  const apiRoot = `${context.basePrefix}/api`;
+  if (!url.pathname.startsWith(`${apiRoot}/`)) return next();
+  const route = url.pathname.slice(apiRoot.length);
+  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text'].includes(route)) return next();
+
+  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+
+  const host = singleHeader(request.headers.host);
+  const origin = singleHeader(request.headers.origin);
+  if (!host || !isLoopbackAuthority(host)) {
+    return sendJson(response, 403, { error: 'The project API accepts loopback hosts only.' });
+  }
+  if (origin ? !isSameLoopbackOrigin(origin, host) : request.method !== 'GET') {
+    return sendJson(response, 403, { error: 'A same-origin request is required.' });
+  }
+
+  try {
+    if (route === '/project') {
+      if (request.method !== 'GET') return methodNotAllowed(response, 'GET');
+      return sendJson(response, 200, await readProject(context.root));
+    }
+
+    if (route === '/render') {
+      if (request.method !== 'GET') return methodNotAllowed(response, 'GET');
+      if (!context.renderSlide) return sendJson(response, 501, { error: 'Slide rendering is not configured.' });
+      const id = url.searchParams.get('id');
+      if (!id) return sendJson(response, 400, { error: 'A slide id is required.' });
+      const project = await readProject(context.root);
+      const slide = project.slides.find((candidate) => candidate.id === id);
+      if (!slide) return sendJson(response, 404, { error: 'Slide was not found.' });
+      let html: string;
+      try {
+        html = await context.renderSlide(project, slide, context.base);
+      } catch (error) {
+        return sendJson(response, 422, {
+          error: error instanceof Error ? error.message : 'Slide rendering failed.',
+        });
+      }
+      response.statusCode = 200;
+      response.setHeader('Content-Type', 'text/html; charset=utf-8');
+      response.end(html);
+      return;
+    }
+
+    if (route === '/layout') {
+      if (request.method !== 'PUT') return methodNotAllowed(response, 'PUT');
+      const body = await readJsonBody(request);
+      if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string' || !('layout' in body)) {
+        return sendJson(response, 400, { error: 'Expected { id, revision, layout }.' });
+      }
+      return sendJson(response, 200, await saveLayout(context.root, {
+        id: body.id,
+        revision: body.revision,
+        layout: body.layout,
+      }));
+    }
+
+    if (route === '/text') {
+      if (request.method === 'GET') {
+        const id = url.searchParams.get('id');
+        const objectId = url.searchParams.get('objectId');
+        if (!id || !objectId) return sendJson(response, 400, { error: 'A slide id and object id are required.' });
+        return sendJson(response, 200, await readSlideText(context.root, { id, objectId }, context.editablePluginComponents));
+      }
+      if (request.method !== 'PUT') return methodNotAllowed(response, 'GET, PUT');
+      const body = await readJsonBody(request);
+      if (!isRecord(body) || typeof body.id !== 'string' || !body.id ||
+          typeof body.objectId !== 'string' || !body.objectId ||
+          typeof body.revision !== 'string' || typeof body.text !== 'string') {
+        return sendJson(response, 400, { error: 'Expected { id, objectId, revision, text }.' });
+      }
+      return sendJson(response, 200, await saveSlideText(context.root, {
+        id: body.id,
+        objectId: body.objectId,
+        revision: body.revision,
+        text: body.text,
+        runs: body.runs,
+      }, context.editablePluginComponents));
+    }
+
+    if (route === '/slides') {
+      if (request.method !== 'POST') return methodNotAllowed(response, 'POST');
+      const body = await readJsonBody(request);
+      if (!isRecord(body) || (body.afterId !== undefined && (typeof body.afterId !== 'string' || !body.afterId))) {
+        return sendJson(response, 400, { error: 'Expected an optional afterId.' });
+      }
+      return sendJson(response, 201, await createSlide(context.root, { afterId: body.afterId }));
+    }
+
+    if (route === '/duplicate') {
+      if (request.method !== 'POST') return methodNotAllowed(response, 'POST');
+      const body = await readJsonBody(request);
+      if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string') {
+        return sendJson(response, 400, { error: 'Expected { id, revision }.' });
+      }
+      return sendJson(response, 200, await duplicateSlide(context.root, {
+        id: body.id,
+        revision: body.revision,
+      }));
+    }
+  } catch (error) {
+    if (error instanceof ProjectStoreError) {
+      return sendJson(response, error.statusCode, { error: error.message });
+    }
+    if (error instanceof RequestBodyError) {
+      return sendJson(response, error.statusCode, { error: error.message });
+    }
+    console.error('Mekurist project operation failed:', error);
+    return sendJson(response, 500, { error: 'The project operation failed.' });
+  }
+}
+
+class RequestBodyError extends Error {
+  constructor(message: string, readonly statusCode: number) {
+    super(message);
+    this.name = 'RequestBodyError';
+  }
+}
+
+async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  const contentType = singleHeader(request.headers['content-type']);
+  if (!contentType || contentType.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+    throw new RequestBodyError('Content-Type must be application/json.', 415);
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    for await (const chunk of request) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += bytes.byteLength;
+      if (size > MAX_BODY_BYTES) throw new RequestBodyError('Request body exceeds 2 MiB.', 413);
+      chunks.push(bytes);
+    }
+  } catch (error) {
+    if (error instanceof RequestBodyError) throw error;
+    throw new RequestBodyError('Could not read request body.', 400);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+  } catch {
+    throw new RequestBodyError('Request body is not valid JSON.', 400);
+  }
+}
+
+function normalizeBase(value: string): string {
+  let pathname = value;
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      pathname = new URL(value).pathname;
+    } catch {
+      throw new TypeError('The Vite base must be a valid URL or path.');
+    }
+  }
+  if (!pathname.startsWith('/') || pathname.includes('?') || pathname.includes('#') || pathname.includes('\\')) {
+    throw new TypeError('The Vite base must be an absolute URL path.');
+  }
+  const normalized = `/${pathname.split('/').filter(Boolean).join('/')}`;
+  return normalized === '/' ? '/' : `${normalized}/`;
+}
+
+function singleHeader(value: string | string[] | undefined): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function isLoopbackAuthority(authority: string): boolean {
+  if (!authority || authority.length > 255 || /[\s,@/\\]/.test(authority)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(`http://${authority}`);
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) return false;
+  if (parsed.host.toLowerCase() !== authority.toLowerCase()) return false;
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (hostname === 'localhost' || hostname === '::1') return true;
+  if (isIP(hostname) !== 4) return false;
+  const firstOctet = Number(hostname.split('.', 1)[0]);
+  return firstOctet === 127;
+}
+
+function isSameLoopbackOrigin(origin: string, host: string): boolean {
+  if (origin.length > 512) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return false;
+  if (parsed.pathname !== '/' || parsed.search || parsed.hash || !isLoopbackAuthority(parsed.host)) return false;
+  return parsed.host.toLowerCase() === host.toLowerCase();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function methodNotAllowed(response: ServerResponse, methods: string): void {
+  response.setHeader('Allow', methods);
+  sendJson(response, 405, { error: `Method not allowed. Use ${methods}.` });
+}
+
+function sendJson(response: ServerResponse, statusCode: number, body: unknown): void {
+  response.statusCode = statusCode;
+  response.setHeader('Content-Type', 'application/json; charset=utf-8');
+  response.end(JSON.stringify(body));
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@mekurist/sdk",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts",
+  "dependencies": {
+    "katex": "^0.19.1"
+  },
+  "peerDependencies": {
+    "react": "^19.3.1"
+  }
+}

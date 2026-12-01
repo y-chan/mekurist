@@ -1,0 +1,62 @@
+---
+import { readProject } from '../../packages/core/project.js';
+import { renderProjectSlide } from '../presenter/render.js';
+import 'katex/dist/katex.min.css';
+import '../styles/slides.css';
+import '../presenter/presenter.css';
+
+const project = await readProject();
+const base = import.meta.env.BASE_URL;
+const renderedSlides = await Promise.all(
+	project.slides.map((slide) => renderProjectSlide(project, slide, base)),
+);
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="theme-color" content="#0b1020" />
+		<title>{project.title} · Mekurist</title>
+	</head>
+	<body>
+		<main
+			class="presenter"
+			data-width={project.width}
+			data-height={project.height}
+			tabindex="-1"
+			aria-label={`${project.title} presentation`}
+		>
+			<div class="presenter-viewport" aria-live="off">
+				{project.slides.map((slide, index) => (
+					<section
+						class:list={['presenter-slide', index === 0 && 'is-active']}
+						data-slide-id={slide.id}
+						data-slide-title={slide.title}
+						data-transition={slide.transition ?? 'none'}
+						aria-label={`Slide ${index + 1}: ${slide.title}`}
+						aria-hidden={index === 0 ? 'false' : 'true'}
+						set:html={renderedSlides[index]}
+					/>
+				))}
+			</div>
+			<nav class="presenter-controls" aria-label="Presentation controls">
+				<div class="presenter-brand">mekurist.</div>
+				<div class="presenter-actions">
+					<button type="button" data-action="previous" aria-label="Previous slide" title="Previous slide (←)" disabled>
+						<span aria-hidden="true">←</span>
+					</button>
+					<output data-slide-counter aria-live="polite">1 / {project.slides.length}</output>
+					<button type="button" data-action="next" aria-label="Next slide" title="Next slide (→)">
+						<span aria-hidden="true">→</span>
+					</button>
+					<button type="button" data-action="fullscreen" aria-label="Toggle full screen" title="Toggle full screen (F)">
+						<span aria-hidden="true">⛶</span>
+					</button>
+				</div>
+			</nav>
+		</main>
+		<script src="../presenter/presenter.ts"></script>
+	</body>
+</html>

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "title": "The open web",
+  "width": 1280,
+  "height": 720,
+  "slides": [
+    {
+      "id": "introduction",
+      "title": "Create in the open",
+      "transition": "none"
+    },
+    {
+      "id": "turn-the-page",
+      "title": "Turn the page",
+      "transition": "magic-move"
+    },
+    {
+      "id": "workflow",
+      "title": "One project, two ways to edit",
+      "transition": "fade"
+    },
+    {
+      "id": "b10b426e-f614-4c8e-8462-a61deab572ec",
+      "title": "Copy of One project, two ways to edit",
+      "transition": "magic-move"
+    }
+  ]
+}
