@@ -1,4 +1,8 @@
-type ViewTransitionStarter = (this: Document, update: () => void) => { ready: Promise<void>; finished: Promise<void> };
+type ViewTransitionStarter = (this: Document, update: () => void) => {
+	ready: Promise<void>;
+	finished: Promise<void>;
+	skipTransition(): void;
+};
 
 const presenter = document.querySelector<HTMLElement>('.presenter');
 if (presenter) {
@@ -13,6 +17,8 @@ if (presenter) {
 	let resizeObserver: ResizeObserver | undefined;
 	// Puts back the transition names that an unfinished text-only transition assigned.
 	let restorePendingTextNames: (() => void) | undefined;
+	// Shows the slide of a view transition that has not run its update yet, and skips that transition.
+	let finishPendingSlideChange: (() => void) | undefined;
 
 	const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 	const indexFromHash = () => {
@@ -50,7 +56,14 @@ if (presenter) {
 		updateScale();
 	}
 
+	function changeSlideBy(offset: number) {
+		// Count from the slide that the last key press or click asked for, even if its update is still waiting.
+		finishPendingSlideChange?.();
+		changeSlide(currentIndex + offset);
+	}
+
 	function changeSlide(index: number, pushHistory = true) {
+		finishPendingSlideChange?.();
 		if (index < 0 || index >= slides.length || index === currentIndex) return;
 		const target = slides[index];
 		const transitionSlide = slides[Math.max(currentIndex, index)];
@@ -58,7 +71,13 @@ if (presenter) {
 		const motionAllowed = !reducedMotion();
 		const startViewTransition = (document as unknown as { startViewTransition?: ViewTransitionStarter }).startViewTransition;
 		const useNativeMove = (transitionType === 'magic-move' || transitionType === 'text-only') && motionAllowed && typeof startViewTransition === 'function';
-		const apply = () => setActive(index);
+		let applied = false;
+		const apply = () => {
+			if (applied) return;
+			applied = true;
+			finishPendingSlideChange = undefined;
+			setActive(index);
+		};
 
 		if (useNativeMove) {
 			// A transition started before the previous one finishes would otherwise read that
@@ -67,22 +86,26 @@ if (presenter) {
 			const restoreTextNames = transitionType === 'text-only'
 				? trackPendingTextNames(limitViewTransitionToSharedText(slides[currentIndex]!, target))
 				: () => undefined;
-			try {
-				const transition = startViewTransition!.call(document, apply);
-				void transition.finished.then(restoreTextNames, restoreTextNames);
-				void transition.ready.catch(() => {
-					apply();
-					restoreTextNames();
-					if (transitionType === 'magic-move' && !reducedMotion()) {
-						target.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' });
-					}
-				});
-			} catch {
-				apply();
+			let superseded = false;
+			const fallBack = () => {
 				restoreTextNames();
+				if (superseded) return;
+				apply();
 				if (transitionType === 'magic-move' && !reducedMotion()) {
 					target.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' });
 				}
+			};
+			try {
+				const transition = startViewTransition!.call(document, apply);
+				if (!applied) finishPendingSlideChange = () => {
+					superseded = true;
+					apply();
+					transition.skipTransition();
+				};
+				void transition.finished.then(restoreTextNames, restoreTextNames);
+				void transition.ready.catch(fallBack);
+			} catch {
+				fallBack();
 			}
 		} else {
 			apply();
@@ -224,8 +247,8 @@ if (presenter) {
 		return target instanceof HTMLElement && Boolean(target.closest('input, textarea, select, button, a, [contenteditable="true"], [data-keyboard-capture]'));
 	}
 
-	previousButton?.addEventListener('click', () => changeSlide(currentIndex - 1));
-	nextButton?.addEventListener('click', () => changeSlide(currentIndex + 1));
+	previousButton?.addEventListener('click', () => changeSlideBy(-1));
+	nextButton?.addEventListener('click', () => changeSlideBy(1));
 	fullscreenButton?.addEventListener('click', () => {
 		if (!document.fullscreenElement) void presenter?.requestFullscreen();
 		else void document.exitFullscreen();
@@ -235,10 +258,10 @@ if (presenter) {
 		if (isInteractiveTarget(event.target) || event.altKey || event.ctrlKey || event.metaKey) return;
 		if (['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(event.key)) {
 			event.preventDefault();
-			changeSlide(currentIndex + 1);
+			changeSlideBy(1);
 		} else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(event.key)) {
 			event.preventDefault();
-			changeSlide(currentIndex - 1);
+			changeSlideBy(-1);
 		} else if (event.key === 'Home') {
 			event.preventDefault();
 			changeSlide(0);
