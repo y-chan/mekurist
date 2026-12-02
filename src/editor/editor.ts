@@ -3,8 +3,9 @@ import '../styles/tokens.css';
 import '../styles/slides.css';
 import '../styles/editor.css';
 import type {
-	LayoutObject, MasterElement, MasterSettings, Project, Slide, SlideLayout as Layout, SlideSettings, ThemeSettings, Transition,
+	CanvasSnapshot, LayoutObject, MasterElement, MasterSettings, Project, Slide, SlideLayout as Layout, SlideSettings, ThemeSettings, Transition,
 } from '../../packages/core/project';
+import { aspectRatioLabel, canvasPresets, isCanvasDimension, type CanvasPolicy } from '../../packages/core/canvas';
 import { resolveTheme, slideLayouts, themePresets } from '../../packages/renderer/design';
 import type { InlineTextRun } from '../../packages/core/text-format';
 import { attachCanvasPan } from './canvas-pan';
@@ -193,7 +194,8 @@ function installProject(nextProject: Project, savedTextSlideId?: string) {
 	$('#project-title').textContent = project.title || 'Untitled presentation';
 	$('#slide-count').textContent = String(project.slides.length).padStart(2, '0');
 	$('#slide-dimensions').textContent = `${project.width} × ${project.height}`;
-	$('#stage-caption-text').textContent = `${project.width / project.height === 16 / 9 ? '16:9' : `${project.width}:${project.height}`} · ${project.width} × ${project.height}`;
+	$('#stage-caption-text').textContent = `${aspectRatioLabel(project.width, project.height)} · ${project.width} × ${project.height}`;
+	root!.style.setProperty('--slide-aspect', `${project.width} / ${project.height}`);
 	if (!currentId && project.slides.length) currentId = project.slides[0].id;
 	if (currentId && !project.slides.some((slide) => slide.id === currentId)) currentId = project.slides[0]?.id || '';
 	updateSlideChrome();
@@ -408,11 +410,11 @@ async function fetchProject(): Promise<Project> {
 }
 
 async function refreshProject() {
-	if (textEdit || [...slideStates.values()].some((state) => state.saving)) return;
+	if (textEdit || slideMutation || [...slideStates.values()].some((state) => state.saving)) return;
 	const previous = project;
 	try {
 		const latest = await fetchProject();
-		if (textEdit || project !== previous || [...slideStates.values()].some((state) => state.saving)) return;
+		if (textEdit || slideMutation || project !== previous || [...slideStates.values()].some((state) => state.saving)) return;
 		if (project && latest.title === project.title && latest.width === project.width && latest.height === project.height &&
 			latest.settingsRevision === project.settingsRevision &&
 			latest.slides.length === project.slides.length && latest.slides.every((slide, index) =>
@@ -2117,6 +2119,8 @@ type HistoryEntry =
 	| { kind: 'slide-move'; label: string; slideId: string; from: number; to: number }
 	| { kind: 'slide-settings'; label: string; slideId: string; before: SlideSettingsPatch; after: SlideSettingsPatch }
 	| { kind: 'presentation'; label: string; slideId: string; before: PresentationPatch; after: PresentationPatch }
+	/** Exact file contents before and after a slide size change; see restoreCanvasSnapshot. */
+	| { kind: 'canvas'; label: string; slideId: string; before: CanvasSnapshot; after: CanvasSnapshot }
 	| {
 		kind: 'source'; label: string; slideId: string;
 		before: SlideSnapshot; after: SlideSnapshot; beforeRevision: string; afterRevision: string;
@@ -2202,6 +2206,7 @@ async function stepHistory(direction: 'undo' | 'redo') {
 }
 
 async function applyHistory(entry: HistoryEntry, direction: 'undo' | 'redo'): Promise<boolean> {
+	if (entry.kind === 'canvas') return restoreCanvasSnapshot(entry, direction);
 	if (entry.kind === 'presentation') {
 		const [from, to] = direction === 'undo' ? [entry.after, entry.before] : [entry.before, entry.after];
 		if (!project || canonicalJson(presentationPatchOf(project, from)) !== canonicalJson(from)) {
@@ -2406,6 +2411,17 @@ const slideBackgroundInput = $<HTMLInputElement>('#slide-background');
 const slideSkipButton = $<HTMLButtonElement>('#slide-skip');
 const themePresetSelect = $<HTMLSelectElement>('#theme-preset');
 const themeFontSizeInput = $<HTMLInputElement>('#theme-font-size');
+const canvasPresetSelect = $<HTMLSelectElement>('#canvas-preset');
+const canvasWidthInput = $<HTMLInputElement>('#canvas-width');
+const canvasHeightInput = $<HTMLInputElement>('#canvas-height');
+const applyCanvasButton = $<HTMLButtonElement>('#apply-canvas-size');
+const CANVAS_POLICY_HINTS: Record<CanvasPolicy, string> = {
+	scale: 'Objects, text sizes and the base font size scale to fit the new size; objects are centered.',
+	keep: 'Objects keep their coordinates and sizes, measured from the top left corner.',
+};
+/** The size typed or picked in the Inspector but not applied yet. */
+let canvasDraft: { width: number; height: number } | undefined;
+let canvasPolicy: CanvasPolicy = 'scale';
 const logoInput = $<HTMLInputElement>('#logo-input');
 let designSaving = false;
 
@@ -2509,6 +2525,133 @@ function updateDesignInspector() {
 		if (document.activeElement !== input) input.value = project.master?.[field] ?? '';
 	}
 	$('#master-logo-value').textContent = project.master?.logo ?? 'None';
+	updateCanvasControls();
+}
+
+function canvasDraftSize() {
+	return canvasDraft ?? { width: project?.width ?? 1920, height: project?.height ?? 1080 };
+}
+
+function updateCanvasControls() {
+	if (!project) return;
+	const size = canvasDraftSize();
+	$('#canvas-size-current').textContent = `${aspectRatioLabel(project.width, project.height)} · ${project.width} × ${project.height}`;
+	canvasPresetSelect.value = canvasPresets.find((preset) => preset.width === size.width && preset.height === size.height)?.id ?? 'custom';
+	for (const [input, value] of [[canvasWidthInput, size.width], [canvasHeightInput, size.height]] as const) {
+		if (document.activeElement !== input) input.value = Number.isFinite(value) ? String(value) : '';
+	}
+	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-canvas-policy]')) {
+		setPressed(button, button.dataset.canvasPolicy === canvasPolicy);
+	}
+	$('#canvas-policy-hint').textContent = CANVAS_POLICY_HINTS[canvasPolicy];
+	const valid = isCanvasDimension(size.width) && isCanvasDimension(size.height);
+	applyCanvasButton.disabled ||= !valid || (size.width === project.width && size.height === project.height);
+	applyCanvasButton.title = valid ? '' : 'Use whole numbers from 320 to 7680';
+}
+
+/** Change the slide size and convert the layouts; one undo step restores every file. */
+async function changeCanvasSize(width: number, height: number, policy: CanvasPolicy): Promise<boolean> {
+	if (!project || designSaving) return false;
+	if (width === project.width && height === project.height) return true;
+	designSaving = true;
+	updateDesignInspector();
+	try {
+		const settingsRevision = project.settingsRevision;
+		let snapshots: { before?: CanvasSnapshot; after?: CanvasSnapshot } = {};
+		const result = await mutateSlideList('Could not change the slide size.', async () => {
+			const response = await jsonRequest('api/canvas', 'PUT', { settingsRevision, width, height, policy });
+			if (response.ok) snapshots = await response.clone().json() as typeof snapshots;
+			return response;
+		}, [...slideStates.values()].filter((state) => state.dirty));
+		if (!result || !snapshots.before || !snapshots.after) return false;
+		if (snapshots.before.revision !== snapshots.after.revision) {
+			pushHistory({ kind: 'canvas', label: 'Change slide size', slideId: PRESENTATION_HISTORY, before: snapshots.before, after: snapshots.after });
+		}
+		canvasDraft = undefined;
+		await renderActiveSlide();
+		return true;
+	} finally {
+		designSaving = false;
+		updateDesignInspector();
+	}
+}
+
+/** Put back the files of one side of a slide size step, if the other side is still on disk. */
+async function restoreCanvasSnapshot(entry: Extract<HistoryEntry, { kind: 'canvas' }>, direction: 'undo' | 'redo'): Promise<boolean> {
+	const [from, to] = direction === 'undo' ? [entry.after, entry.before] : [entry.before, entry.after];
+	if (!project || designSaving) return false;
+	designSaving = true;
+	updateDesignInspector();
+	try {
+		let restored: CanvasSnapshot | undefined;
+		const result = await mutateSlideList(`Could not ${direction} the slide size.`, async () => {
+			const response = await jsonRequest('api/canvas', 'PUT', { expect: from.revision, restore: to });
+			if (response.ok) restored = (await response.clone().json() as { snapshot: CanvasSnapshot }).snapshot;
+			return response;
+		}, [...slideStates.values()].filter((state) => state.dirty));
+		if (!result || !restored) return false;
+		if (direction === 'undo') entry.before = restored;
+		else entry.after = restored;
+		canvasDraft = undefined;
+		await renderActiveSlide();
+		return true;
+	} finally {
+		designSaving = false;
+		updateDesignInspector();
+	}
+}
+
+function setCanvasDraftFromInputs() {
+	canvasDraft = { width: canvasWidthInput.valueAsNumber, height: canvasHeightInput.valueAsNumber };
+	updateDesignInspector();
+}
+
+function applyCanvasDraft() {
+	const { width, height } = canvasDraftSize();
+	if (!isCanvasDimension(width) || !isCanvasDimension(height)) {
+		showToast('Use whole numbers from 320 to 7680 for the slide size.');
+		return;
+	}
+	void changeCanvasSize(width, height, canvasPolicy).then((changed) => {
+		if (changed) showToast(`Slide size ${width} × ${height}`);
+	});
+}
+
+function bindCanvasControls() {
+	fillSelect(canvasPresetSelect, [
+		...canvasPresets.map((preset): [string, string] => [preset.id, `${preset.label} · ${preset.width} × ${preset.height}`]),
+		['custom', 'Custom'],
+	]);
+	canvasPresetSelect.addEventListener('change', () => {
+		const preset = canvasPresets.find((candidate) => candidate.id === canvasPresetSelect.value);
+		if (preset) {
+			canvasDraft = { width: preset.width, height: preset.height };
+			updateDesignInspector();
+		} else {
+			// Custom keeps the current numbers until they are edited.
+			canvasDraft = canvasDraftSize();
+			updateDesignInspector();
+			canvasPresetSelect.value = 'custom';
+			canvasWidthInput.focus();
+			canvasWidthInput.select();
+		}
+	});
+	for (const input of [canvasWidthInput, canvasHeightInput]) {
+		input.addEventListener('input', setCanvasDraftFromInputs);
+		input.addEventListener('keydown', (event) => {
+			if (event.key !== 'Enter') return;
+			event.preventDefault();
+			setCanvasDraftFromInputs();
+			if (!applyCanvasButton.disabled) applyCanvasDraft();
+		});
+	}
+	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-canvas-policy]')) {
+		button.addEventListener('click', () => {
+			canvasPolicy = button.dataset.canvasPolicy as CanvasPolicy;
+			updateDesignInspector();
+		});
+	}
+	applyCanvasButton.addEventListener('click', applyCanvasDraft);
 }
 
 /** Save slide settings; keys set to null are removed. */
@@ -2602,6 +2745,7 @@ async function chooseLogo(file: File) {
 }
 
 function bindDesignControls() {
+	bindCanvasControls();
 	fillSelect(slideLayoutSelect, slideLayouts.map((layout) => [layout.id, layout.label]));
 	fillSelect(themePresetSelect, Object.entries(themePresets).map(([id, preset]) => [id, preset.label]));
 	for (const select of document.querySelectorAll<HTMLSelectElement>('[data-theme-font]')) {

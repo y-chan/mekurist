@@ -178,7 +178,8 @@ button { color: inherit; }
 .slide-thumbnail {
 	position: relative;
 	width: 100%;
-	aspect-ratio: 16 / 9;
+	/* The editor sets --slide-aspect from the project's slide size. */
+	aspect-ratio: var(--slide-aspect, 16 / 9);
 	display: flex;
 	flex-direction: column;
 	justify-content: center;
@@ -358,6 +359,10 @@ button { color: inherit; }
 .design-section .property-label { padding: 0 18px 8px; }
 .design-section .style-row + .color-field { margin-top: 9px; }
 .master-label { margin-top: 16px; }
+.canvas-policy { margin-top: 9px; }
+.canvas-apply-row { margin-top: 9px; }
+.canvas-apply { width: 100%; }
+.canvas-apply-row + .slide-info-copy { margin: 8px 20px 16px; }
 .presentation-title { margin-top: 14px; border-top: 1px solid var(--ui-border); }
 .presentation-title + .design-section { margin-top: 0; border-top: 0; }
 .text-field { height: 33px; display: flex; align-items: center; gap: 8px; margin: 9px 17px 0; padding: 0 8px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-sm); background: var(--ui-field); }
