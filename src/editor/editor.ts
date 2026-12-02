@@ -53,6 +53,7 @@ import {
 	parseLineWidth,
 	type LineHead,
 } from '../../packages/sdk/line';
+import { verticalAlignContent, type VerticalAlign } from '../../packages/sdk/vertical-align';
 
 type SlideState = {
 	slide: Slide;
@@ -923,6 +924,7 @@ function captureBaseStyles(canvas: HTMLElement, layout: Layout) {
 		if (spec?.size) ['width', 'height'].forEach((name) => probe.style.removeProperty(name));
 		if (spec?.rotation !== undefined) probe.style.removeProperty('transform');
 		if (spec?.zIndex !== undefined) probe.style.removeProperty('z-index');
+		if (verticalAlignContent(spec?.verticalAlign)) probe.style.removeProperty('align-content');
 		for (const property of Object.keys(spec?.style ?? {})) probe.style.removeProperty(cssName(property));
 		if (isCropFrame(element)) {
 			// The frame's own styles come back from the layout when it is cropped.
@@ -1004,6 +1006,9 @@ function applyLayoutToCanvas() {
 				element.style.setProperty(cssName, cssValue);
 			}
 		}
+		// After the styles, as in the renderer: the field wins over an `alignContent` style.
+		const alignContent = verticalAlignContent(spec.verticalAlign);
+		if (alignContent) element.style.alignContent = alignContent;
 		if (crop) {
 			// The same order as the Image component: layout styles may change the
 			// frame's display, but it always clips the image.
@@ -1653,6 +1658,7 @@ async function setListKind(to: ListKind) {
 }
 
 const textStyleFields = $('#text-style-fields');
+const verticalAlignFields = $('#vertical-align-fields');
 const appearanceFields = $('#appearance-fields');
 const lineStyleFields = $('#line-style-fields');
 const boxAppearanceFields = $('#box-appearance-fields');
@@ -1810,6 +1816,12 @@ function updateStyleInspector() {
 	setPressed($('#style-strike'), decoration.includes('line-through'));
 	const align = String(styleValue(style, 'textAlign') ?? computed.textAlign).replace('start', 'left').replace('end', 'right');
 	for (const button of textStyleFields.querySelectorAll<HTMLElement>('[data-align]')) setPressed(button, button.dataset.align === align);
+	// Vertical alignment places a text box's content in its box; other objects keep their content at the top.
+	verticalAlignFields.hidden = !element.matches(textObjectSelector);
+	const verticalAlign = currentLayout()?.objects[id]?.verticalAlign ?? 'top';
+	for (const button of verticalAlignFields.querySelectorAll<HTMLElement>('[data-vertical-align]')) {
+		setPressed(button, button.dataset.verticalAlign === verticalAlign);
+	}
 	const color = colorToHex(String(styleValue(style, 'color') ?? computed.color)) ?? '#000000';
 	setFieldValue('style-color', color);
 	$('#style-color-value').textContent = color;
@@ -2033,6 +2045,23 @@ function ungroupSelection() {
 	});
 }
 
+/**
+ * Place the content of every selected text box at the top, middle or bottom
+ * of its box, as one undo step. `top` is the default and removes the field.
+ */
+function setVerticalAlign(align: VerticalAlign) {
+	changeSelectionLayout('Vertical alignment', (ids, layout) => {
+		const texts = ids.filter((id) => movableById(id)?.matches(textObjectSelector));
+		const changing = texts.filter((id) => (layout.objects[id]?.verticalAlign ?? 'top') !== align);
+		for (const id of changing) {
+			const spec = layout.objects[id] ??= {};
+			if (align === 'top') delete spec.verticalAlign;
+			else spec.verticalAlign = align;
+		}
+		return changing.length > 0;
+	});
+}
+
 /** Lock or unlock every selected object. */
 function setSelectionLocked(locked: boolean) {
 	changeSelectionLayout(locked ? 'Lock' : 'Unlock', (ids, layout) => {
@@ -2077,6 +2106,9 @@ function bindStyleControls() {
 	$('#style-strike').addEventListener('click', () => toggleDecoration('line-through'));
 	for (const button of textStyleFields.querySelectorAll<HTMLButtonElement>('[data-align]')) {
 		button.addEventListener('click', () => setObjectStyle({ textAlign: button.dataset.align }));
+	}
+	for (const button of verticalAlignFields.querySelectorAll<HTMLButtonElement>('[data-vertical-align]')) {
+		button.addEventListener('click', () => setVerticalAlign(button.dataset.verticalAlign as VerticalAlign));
 	}
 	$('#style-shadow').addEventListener('click', () => {
 		const style = currentLayout()?.objects[selectedMovableId() ?? '']?.style;
@@ -2156,13 +2188,28 @@ function createInlineTextField(object: HTMLElement, value: string, runs?: Inline
 		padding: appearance.padding,
 		textAlign: appearance.textAlign,
 		textTransform: appearance.textTransform,
+		// Middle and bottom aligned text stays where it is while it is edited.
+		alignContent: appearance.alignContent,
 	});
 	object.classList.add('editor-text-source');
 	canvas.append(input);
+	// A textarea ignores align-content, so its free space goes above the text as padding instead.
+	const alignContent = appearance.alignContent.replace(/^(?:safe|unsafe)\s+/, '');
+	const freeSpaceAbove = input instanceof HTMLTextAreaElement
+		? alignContent === 'center' ? 0.5 : alignContent === 'end' || alignContent === 'flex-end' ? 1 : 0
+		: 0;
 	const fitText = () => {
 		const previousScroll = input.scrollTop;
 		input.style.height = '0px';
-		input.style.height = `${Math.max(box.height, Math.min(input.scrollHeight, canvas.clientHeight - box.y))}px`;
+		input.style.paddingTop = appearance.paddingTop;
+		// Measure the content as if it were top aligned; aligned overflow would not count.
+		input.style.alignContent = 'normal';
+		const contentHeight = input.scrollHeight;
+		input.style.alignContent = appearance.alignContent;
+		input.style.height = `${Math.max(box.height, Math.min(contentHeight, canvas.clientHeight - box.y))}px`;
+		if (freeSpaceAbove) {
+			input.style.paddingTop = `${parseFloat(appearance.paddingTop) + Math.max(0, box.height - contentHeight) * freeSpaceAbove}px`;
+		}
 		input.scrollTop = previousScroll;
 	};
 	input.addEventListener('input', fitText);

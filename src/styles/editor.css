@@ -338,6 +338,10 @@ button { color: inherit; }
 .style-row { padding: 0 17px; }
 .style-row + .style-row, .style-row + .field-grid, .field-grid + .style-row { margin-top: 9px; }
 .segmented-row { display: flex; gap: 9px; }
+/* Horizontal (4 buttons) and vertical (3 buttons) text alignment share a row with equal button widths. */
+.text-align-row .segmented { flex: 4; }
+.text-align-row #vertical-align-fields { flex: 3; }
+.text-align-row #vertical-align-fields[hidden] { display: none; }
 .style-select { width: 100%; height: 33px; padding: 0 8px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-sm); background: var(--ui-field); color: var(--ui-text-secondary); font-size: var(--ui-font-size-md); }
 .style-select:focus-visible { border-color: var(--ui-accent-border); outline: 2px solid var(--ui-focus-ring); outline-offset: 1px; }
 .segmented { min-width: 0; flex: 1; display: flex; overflow: hidden; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-sm); background: var(--ui-field); }

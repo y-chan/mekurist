@@ -24,7 +24,7 @@ Use **Add slide** in the Slides panel to insert a slide after the selected slide
 
 Use the toolbar at the left of the canvas, or press T, R, O, L, A, B or I, to add a text box, rectangle, ellipse, line, arrow, bulleted list or image to the current slide. The editor appends a standard component such as `<Text id="text">Text</Text>` to the slide source and writes its position and size to the layout file. A bulleted list is appended as Markdown (`- Item`) in document flow, so a `.md` slide stays Markdown. Images are copied into `public/assets/images/`; you can also drop or paste an image onto the canvas. Copy, cut, paste and duplicate objects with the usual shortcuts or the right-click menu, and press Delete to remove the selected object and its layout entry. A pasted object keeps its ID when the target slide does not use it yet, so it can take part in Magic Move. Adding an object to a `.md` slide converts the file to `.mdx` first, unless the Markdown contains raw HTML or would read differently as MDX.
 
-The Inspector changes the selected object's font, size, weight, bold, italic, underline, strikethrough, alignment, color, line height and letter spacing, as well as its fill, border, corner radius, opacity, shadow and stacking order. These settings apply to the whole object and are stored as `style` and `zIndex` overrides in the slide's layout file; the source text stays unchanged. ⌘B, ⌘I and ⌘U toggle bold, italic and underline on a selected object.
+The Inspector changes the selected object's font, size, weight, bold, italic, underline, strikethrough, alignment, color, line height and letter spacing, as well as its fill, border, corner radius, opacity, shadow and stacking order. These settings apply to the whole object and are stored as `style` and `zIndex` overrides in the slide's layout file; the source text stays unchanged. ⌘B, ⌘I and ⌘U toggle bold, italic and underline on a selected object. The vertical alignment buttons next to the text alignment place a text box's content at the top, middle or bottom of its box; this is stored as `verticalAlign` in the layout file (see [Layout file](docs/layout-file.md#vertical-alignment)).
 
 A selected line or arrow shows a handle at each end. Drag one to change the length and angle while the other end stays put; hold Shift to snap the angle to 15° steps. The Inspector's **Line** section sets the stroke color, width, dash (solid, dashed or dotted) and arrowheads (none, start, end or both). The stroke settings are layout overrides (`color`, `--line-width`, `--line-style`); arrowheads are the component's `head` prop, which the editor changes in place in the MDX source. See [Standard components](docs/standard-components.md) for the geometry and props.
 
@@ -48,7 +48,7 @@ Use `pnpm astro dev status`, `pnpm astro dev logs`, and `pnpm astro dev stop` to
 | --- | --- |
 | `presentation.mdx` | Preferred project format: frontmatter metadata and all slides in one file |
 | `presentation.json` and `slides/<id>.md` or `.mdx` | Existing split-file project format |
-| `slides/<id>.layout.json` | Optional geometry, crops, styles, groups and locks keyed by object ID, used by either format; see [Layout file](docs/layout-file.md) |
+| `slides/<id>.layout.json` | Optional geometry, crops, vertical alignment, styles, groups and locks keyed by object ID, used by either format; see [Layout file](docs/layout-file.md) |
 | `public/assets/` | Assets copied into the static site |
 | `mekurist.config.ts` | Local renderer plugin registrations |
 
