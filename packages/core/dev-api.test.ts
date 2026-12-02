@@ -118,6 +118,25 @@ describe('dev API', () => {
     expect(refused.status).toBe(422);
   });
 
+  it('copies and pastes several objects in one request each', async () => {
+    const headers = { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:4321' };
+    const revision = async () => JSON.parse((await request('/deck/api/project')).body).slides[1].revision as string;
+    const copied = await request(`/deck/api/objects?${new URLSearchParams([['id', 'editable'], ['objectIds', 'caption'], ['objectIds', 'caption']])}`);
+    expect(copied.status).toBe(200);
+    const { objects } = JSON.parse(copied.body) as { objects: { objectId: string; snippet: string }[] };
+    expect(objects.map((object) => object.objectId)).toEqual(['caption']);
+    expect((await request('/deck/api/objects?id=editable&objectIds=caption&objectIds=missing')).status).toBe(422);
+
+    const paste = (body: unknown) => request('/deck/api/objects', { method: 'POST', headers, body: JSON.stringify(body) });
+    const pasted = await paste({ id: 'editable', revision: await revision(), objects: [...objects, ...objects] });
+    expect(pasted.status).toBe(201);
+    expect(JSON.parse(pasted.body).objectIds).toEqual(['caption-2', 'caption-3']);
+    expect((await paste({ id: 'editable', revision: await revision(), objects: 'caption' })).status).toBe(400);
+    expect((await paste({ id: 'editable', revision: await revision(), objects, kind: 'text' })).status).toBe(400);
+    expect((await paste({ id: 'editable', revision: await revision(), objects: [] })).status).toBe(422);
+    expect((await paste({ id: 'editable', revision: 'stale', objects })).status).toBe(409);
+  });
+
   it('adds a Markdown list and changes its kind', async () => {
     const headers = { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:4321' };
     const revision = async () => JSON.parse((await request('/deck/api/project')).body).slides[1].revision as string;

@@ -7,11 +7,13 @@ import {
   deleteSlideObjects,
   duplicateSlide,
   insertSlideObject,
+  insertSlideObjects,
   isNewObjectKind,
   moveSlide,
   ProjectStoreError,
   readProject,
   readSlideObject,
+  readSlideObjects,
   readSlideText,
   resizeCanvas,
   restoreCanvas,
@@ -67,6 +69,8 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_ASSET_BODY_BYTES = 28 * 1024 * 1024;
 /** A slide size snapshot carries every layout file of the project. */
 const MAX_CANVAS_BODY_BYTES = 32 * 1024 * 1024;
+/** A paste carries up to 1,000,000 characters of source, escaped as JSON, and the layouts. */
+const MAX_OBJECTS_BODY_BYTES = 8 * 1024 * 1024;
 
 /** Vite dev-only plugin that exposes the local project read/save/duplicate API. */
 export function devApi(options: DevApiOptions = {}): VitePluginLike {
@@ -265,6 +269,11 @@ async function handleRequest(
     if (route === '/objects') {
       if (request.method === 'GET') {
         const id = url.searchParams.get('id');
+        const objectIds = url.searchParams.getAll('objectIds');
+        if (id && objectIds.length) {
+          if (objectIds.some((objectId) => !objectId)) return sendJson(response, 400, { error: 'Object ids must not be empty.' });
+          return sendJson(response, 200, await readSlideObjects(context.root, { id, objectIds }));
+        }
         const objectId = url.searchParams.get('objectId');
         if (!id || !objectId) return sendJson(response, 400, { error: 'A slide id and object id are required.' });
         return sendJson(response, 200, await readSlideObject(context.root, { id, objectId }));
@@ -282,7 +291,18 @@ async function handleRequest(
         }));
       }
       if (request.method !== 'POST') return methodNotAllowed(response, 'GET, POST, DELETE');
-      const body = await readJsonBody(request);
+      const body = await readJsonBody(request, MAX_OBJECTS_BODY_BYTES);
+      if (isRecord(body) && body.objects !== undefined) {
+        if (typeof body.id !== 'string' || typeof body.revision !== 'string' || !Array.isArray(body.objects) ||
+            body.kind !== undefined || body.snippet !== undefined || body.layout !== undefined) {
+          return sendJson(response, 400, { error: 'Expected { id, revision, objects: [{ snippet, layout? }] }.' });
+        }
+        return sendJson(response, 201, await insertSlideObjects(context.root, {
+          id: body.id,
+          revision: body.revision,
+          objects: body.objects,
+        }));
+      }
       if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string' ||
           (body.kind !== undefined && !isNewObjectKind(body.kind)) ||
           (body.snippet !== undefined && typeof body.snippet !== 'string') ||
