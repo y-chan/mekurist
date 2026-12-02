@@ -13,6 +13,7 @@ import { attachCanvasPan } from './canvas-pan';
 import { createContextMenu, type ContextMenuEntry } from './context-menu';
 import { insertRichText, mountRichText, readRichText } from './rich-text';
 import { snapBox, type SnapResult } from './snapping';
+import { listBackspace, listEnter, listIndent, listLineBreak, listOutdent, parseListLine, type ListEdit } from '../../packages/core/list-lines';
 import { lineEndpoints, moveLineEndpoint, resizeLineBox, type LineBox, type LineEnd } from './line-geometry';
 import {
 	DEFAULT_LINE_DASH,
@@ -1445,15 +1446,17 @@ function updateSelectionInspector() {
 	$('#free-layout-fields').hidden = Boolean(selected.dataset.markdownPlacement);
 	$('#position-label').textContent = selected.dataset.markdownPlacement ? 'Offset' : 'Position';
 	const isLine = selected.matches(lineSelector);
-	$('#object-kind').textContent = selected.dataset.textKind === 'tableCell' ? 'CELL' : selected.tagName === 'IMG' ? 'IMAGE' : isText ? 'TEXT'
+	$('#object-kind').textContent = selected.dataset.textKind === 'tableCell' ? 'CELL' : selected.dataset.textKind === 'list' ? 'LIST'
+		: selected.tagName === 'IMG' ? 'IMAGE' : isText ? 'TEXT'
 		: isLine ? (selected.dataset.mekuristComponent ?? 'Line').toUpperCase() : 'OBJECT';
-	$('#object-symbol').textContent = selected.tagName === 'IMG' ? '▧' : isLine ? '╱' : 'T';
+	$('#object-symbol').textContent = selected.tagName === 'IMG' ? '▧' : isLine ? '╱' : selected.dataset.textKind === 'list' ? '•' : 'T';
 	setInputValue('#position-x', spec.position?.x ?? (selected.dataset.markdownPlacement ? 0 : Math.round(box.x)));
 	setInputValue('#position-y', spec.position?.y ?? (selected.dataset.markdownPlacement ? 0 : Math.round(box.y)));
 	setInputValue('#size-width', spec.size?.width ?? Math.round(box.width));
 	setInputValue('#size-height', spec.size?.height ?? Math.round(box.height));
 	setInputValue('#rotation', spec.rotation ?? (parseFloat(selected.style.rotate) || 0));
 	updateStyleInspector();
+	updateListInspector(selected, ids);
 	updateArrangementInspector(ids);
 	updateSelectionOverlay();
 	syncObjectListSelection();
@@ -1478,6 +1481,51 @@ function updateArrangementInspector(ids: string[]) {
 		$<HTMLInputElement>(`#${id}`).disabled = Boolean(textEdit) || locked;
 	}
 	if (ids.length > 1 && !commands.group) $('#object-kind').textContent = 'GROUP';
+}
+
+type ListKind = 'bulleted' | 'numbered' | 'paragraphs';
+const LIST_COMMANDS: Record<ListKind, string> = { bulleted: 'Bulleted list', numbered: 'Numbered list', paragraphs: 'Convert to paragraphs' };
+const listFields = $('#list-fields');
+
+/** A top-level Markdown paragraph or list, which the List buttons can convert. */
+function listTarget(element: HTMLElement | null | undefined): { objectId: string; kind: ListKind } | undefined {
+	const objectId = element?.dataset.objectId;
+	if (!element || !objectId || !element.dataset.markdownPlacement) return undefined;
+	if (element.dataset.textKind === 'paragraph') return { objectId, kind: 'paragraphs' };
+	if (element.dataset.textKind === 'list') return { objectId, kind: element.tagName === 'OL' ? 'numbered' : 'bulleted' };
+	return undefined;
+}
+
+/** Why the List buttons are disabled for a text object that is not a top-level paragraph or list. */
+function listUnavailableReason(element: HTMLElement): string {
+	if (element.dataset.textKind === 'heading') return 'Headings cannot become lists. Lists apply to paragraphs.';
+	if (element.dataset.textKind === 'tableCell') return 'Table cells cannot hold lists.';
+	if (element.dataset.textTarget) return 'Only top-level paragraphs and lists can change. Edit this one in the source file.';
+	return 'Lists are Markdown blocks. This component holds inline text only; add a list with the List tool (B).';
+}
+
+function updateListInspector(selected: HTMLElement, ids: string[]) {
+	listFields.hidden = !selected.matches(textObjectSelector) || ids.length > 1;
+	if (listFields.hidden) return;
+	const target = listTarget(selected);
+	const busy = Boolean(textEdit || slideMutation || currentState()?.conflict);
+	const reason = target ? '' : listUnavailableReason(selected);
+	for (const button of listFields.querySelectorAll<HTMLButtonElement>('[data-list-kind]')) {
+		const kind = button.dataset.listKind as ListKind;
+		button.disabled = !target || busy;
+		button.title = reason || button.getAttribute('aria-label')!;
+		setPressed(button, target?.kind === kind);
+	}
+}
+
+/** Convert the selected paragraph or list. The change is one source undo step. */
+async function setListKind(to: ListKind) {
+	const target = listTarget(selectedElement());
+	if (!target || target.kind === to || textEdit) return;
+	const result = await mutateSlideSource<{ objectId?: string }>('Could not change the list.', (state) => jsonRequest('api/list', 'PUT', {
+		id: state.slide.id, revision: state.revision, objectId: target.objectId, to,
+	}), LIST_COMMANDS[to]);
+	if (result?.objectId) selectCanvasObject(result.objectId);
 }
 
 const textStyleFields = $('#text-style-fields');
@@ -1922,6 +1970,9 @@ function bindStyleControls() {
 	$('#group-objects').addEventListener('click', groupSelection);
 	$('#ungroup-objects').addEventListener('click', ungroupSelection);
 	$('#lock-objects').addEventListener('click', () => setSelectionLocked(!selectionCommands(selectionIds()).unlock));
+	for (const button of listFields.querySelectorAll<HTMLButtonElement>('[data-list-kind]')) {
+		button.addEventListener('click', () => void setListKind(button.dataset.listKind as ListKind));
+	}
 	bindLineControls();
 }
 
@@ -1932,6 +1983,7 @@ function updateTextEditHint(selected = selectedElement()) {
 	if (textEdit) {
 		const kind = selected?.dataset.textKind;
 		if (kind === 'tableCell') textEditHint.textContent = 'Enter to save · Tab / Shift+Tab to move between cells · Esc to cancel';
+		else if (kind === 'list') textEditHint.textContent = `Enter for a new item · Tab / Shift+Tab to indent · ${shortcutModifier}Enter to save · Esc to cancel`;
 		else if (kind !== 'heading') textEditHint.textContent = 'Enter to save · Shift+Enter for a new line · Esc to cancel';
 		else textEditHint.textContent = 'Enter to save · Esc to cancel';
 	}
@@ -2063,7 +2115,10 @@ async function openTextEditor(object: HTMLElement, options: { selectAll?: boolea
 		session.input = createInlineTextField(object, body.text, body.runs);
 		session.revision = body.revision;
 		if (options.selectAll) {
-			if (session.input instanceof HTMLTextAreaElement) session.input.select();
+			const firstLine = body.text.split('\n')[0];
+			const item = object.dataset.textKind === 'list' ? parseListLine(firstLine) : undefined;
+			if (session.input instanceof HTMLTextAreaElement && item) session.input.setSelectionRange(item.contentStart, firstLine.length);
+			else if (session.input instanceof HTMLTextAreaElement) session.input.select();
 			else document.getSelection()?.selectAllChildren(session.input);
 		}
 		updateSaveStatus();
@@ -2125,6 +2180,45 @@ async function saveText() {
 			updateSaveStatus();
 			setTextMessage(textStatus);
 		}
+	}
+}
+
+/**
+ * Enter, Shift+Enter, Tab, Shift+Tab and Backspace in a list being edited. The
+ * commands work on the Markdown lines; see packages/core/list-lines.ts.
+ */
+function handleListKey(event: KeyboardEvent, input: HTMLTextAreaElement) {
+	if (textEdit?.saving) {
+		event.preventDefault();
+		return;
+	}
+	const edit: ListEdit = { text: input.value, start: input.selectionStart, end: input.selectionEnd };
+	const result = event.key === 'Tab' ? (event.shiftKey ? listOutdent(edit) : listIndent(edit))
+		: event.key === 'Enter' ? (event.shiftKey ? listLineBreak(edit) : listEnter(edit))
+		: event.shiftKey ? undefined : listBackspace(edit);
+	// Tab always stays in the field; other keys fall back to plain text editing.
+	if (!result && event.key !== 'Tab') return;
+	event.preventDefault();
+	if (!result) return;
+	replaceFieldText(input, result.text);
+	input.setSelectionRange(result.start, result.end);
+	if (result.commit) void saveText();
+}
+
+/** Replace the changed part of a text field so the browser's own undo keeps working. */
+function replaceFieldText(input: HTMLTextAreaElement, text: string) {
+	const current = input.value;
+	if (current === text) return;
+	let start = 0;
+	while (start < current.length && start < text.length && current[start] === text[start]) start++;
+	let end = 0;
+	while (end < current.length - start && end < text.length - start && current[current.length - 1 - end] === text[text.length - 1 - end]) end++;
+	input.setSelectionRange(start, current.length - end);
+	const insertion = text.slice(start, text.length - end);
+	const inserted = insertion ? document.execCommand('insertText', false, insertion) : document.execCommand('delete');
+	if (!inserted || input.value !== text) {
+		input.value = text;
+		input.dispatchEvent(new Event('input'));
 	}
 }
 
@@ -2194,7 +2288,8 @@ function updateSelectionOverlay() {
 	overlay.style.top = `${box.y}px`;
 	overlay.style.width = `${box.width}px`;
 	overlay.style.height = `${box.height}px`;
-	overlay.querySelector('.selection-tag')!.textContent = selected.dataset.textKind === 'tableCell' ? 'Cell' : selected.matches('table') ? 'Table' : selected.dataset.textTarget ? 'Text' : selectedObjectId;
+	overlay.querySelector('.selection-tag')!.textContent = selected.dataset.textKind === 'tableCell' ? 'Cell' : selected.dataset.textKind === 'list' ? 'List'
+		: selected.matches('table') ? 'Table' : selected.dataset.textTarget ? 'Text' : selectedObjectId;
 	const locked = isLocked(selectedMovableId());
 	overlay.classList.toggle('is-locked', locked);
 	overlay.querySelector<HTMLElement>('.selection-lock')!.hidden = !locked;
@@ -2281,7 +2376,7 @@ async function insertEditorSlide(mode: 'add' | 'duplicate') {
 }
 
 type ObjectRequest = {
-	kind?: 'text' | 'rectangle' | 'ellipse' | 'image' | 'line' | 'arrow';
+	kind?: 'text' | 'rectangle' | 'ellipse' | 'image' | 'line' | 'arrow' | 'list';
 	snippet?: string;
 	asset?: string;
 	alt?: string;
@@ -2398,7 +2493,9 @@ async function insertObject(request: ObjectRequest, options: { editText?: boolea
 }
 
 function insertStandardObject(kind: Exclude<ObjectRequest['kind'], 'image' | undefined>) {
-	void insertObject({ kind, layout: defaultObjectLayout(kind) }, { editText: kind === 'text' });
+	// A list is a Markdown block in document flow, so it has no layout entry.
+	if (kind === 'list') void insertObject({ kind }, { editText: true });
+	else void insertObject({ kind, layout: defaultObjectLayout(kind) }, { editText: kind === 'text' });
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -3355,6 +3452,14 @@ function objectMenuEntries(object: HTMLElement): ContextMenuEntry[] {
 			disabled: !state || state.conflict || slideMutation,
 			action: () => runOnObject(slideId, objectId, (element) => void openTextEditor(element)),
 		});
+		const list = listTarget(object);
+		for (const kind of (['bulleted', 'numbered', 'paragraphs'] as const).filter((candidate) => list && candidate !== list.kind)) {
+			entries.push({
+				label: LIST_COMMANDS[kind],
+				disabled: !state || state.conflict || slideMutation,
+				action: () => runOnObject(slideId, objectId, () => void setListKind(kind)),
+			});
+		}
 		entries.push({ type: 'separator' });
 	}
 	const movable = object.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
@@ -3598,7 +3703,7 @@ for (const button of toolButtons) {
 	button.addEventListener('click', () => {
 		const kind = button.dataset.insert;
 		if (kind === 'image') imageInput.click();
-		else if (kind === 'text' || kind === 'rectangle' || kind === 'ellipse' || kind === 'line' || kind === 'arrow') insertStandardObject(kind);
+		else if (kind === 'text' || kind === 'rectangle' || kind === 'ellipse' || kind === 'line' || kind === 'arrow' || kind === 'list') insertStandardObject(kind);
 	});
 }
 imageInput.addEventListener('change', () => {
@@ -3680,6 +3785,11 @@ slideTransitionSelect.addEventListener('change', () => void saveSlideTransition(
 window.addEventListener('keydown', (event) => {
 	if (textEdit) {
 		if (event.isComposing) return;
+		if (event.target === textEdit.input && textEdit.input instanceof HTMLTextAreaElement && textEdit.object.dataset.textKind === 'list' &&
+			!event.altKey && !event.metaKey && !event.ctrlKey && ['Enter', 'Tab', 'Backspace'].includes(event.key)) {
+			handleListKey(event, textEdit.input);
+			return;
+		}
 		if (event.target === textEdit.input && event.key === 'Tab' && textEdit.object.dataset.textKind === 'tableCell') {
 			const cells = [...(textEdit.object.closest('table')?.querySelectorAll<HTMLElement>('[data-text-kind="tableCell"]') ?? [])];
 			const next = cells[cells.indexOf(textEdit.object) + (event.shiftKey ? -1 : 1)];
@@ -3799,7 +3909,7 @@ window.addEventListener('keydown', (event) => {
 		return;
 	}
 	if (!modifier && !event.altKey && !inSlideList && !inObjectList && currentSlide() && !slideMutation) {
-		const tool = ({ t: 'text', r: 'rectangle', o: 'ellipse', l: 'line', a: 'arrow' } as const)[event.key.toLowerCase() as 't' | 'r' | 'o' | 'l' | 'a'];
+		const tool = ({ t: 'text', r: 'rectangle', o: 'ellipse', l: 'line', a: 'arrow', b: 'list' } as const)[event.key.toLowerCase() as 't' | 'r' | 'o' | 'l' | 'a' | 'b'];
 		if (tool) {
 			event.preventDefault();
 			insertStandardObject(tool);
