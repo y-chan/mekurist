@@ -19,6 +19,7 @@ import {
   restoreSlideContent,
   saveImageAsset,
   saveLayout,
+  saveMarkdownList,
   saveObjectAttribute,
   savePresentationSettings,
   saveSlideSettings,
@@ -33,6 +34,7 @@ import {
   type Slide,
 } from './project.js';
 import { isCanvasPolicy } from './canvas.js';
+import { isListConversion } from './markdown-list.js';
 
 export interface DevApiOptions {
   /** Project directory. Defaults to the Vite server root. */
@@ -116,7 +118,7 @@ async function handleRequest(
   const apiRoot = `${context.basePrefix}/api`;
   if (!url.pathname.startsWith(`${apiRoot}/`)) return next();
   const route = url.pathname.slice(apiRoot.length);
-  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text', '/transition', '/objects', '/object-attributes', '/slide-content', '/assets', '/slide-settings', '/presentation', '/canvas'].includes(route)) return next();
+  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text', '/transition', '/objects', '/object-attributes', '/list', '/slide-content', '/assets', '/slide-settings', '/presentation', '/canvas'].includes(route)) return next();
 
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -313,6 +315,21 @@ async function handleRequest(
         objectId: body.objectId,
         name: body.name,
         value: body.value,
+      }));
+    }
+
+    if (route === '/list') {
+      if (request.method !== 'PUT') return methodNotAllowed(response, 'PUT');
+      const body = await readJsonBody(request);
+      if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string' ||
+          typeof body.objectId !== 'string' || !body.objectId || !isListConversion(body.to)) {
+        return sendJson(response, 400, { error: 'Expected { id, revision, objectId, to: "bulleted" | "numbered" | "paragraphs" }.' });
+      }
+      return sendJson(response, 200, await saveMarkdownList(context.root, {
+        id: body.id,
+        revision: body.revision,
+        objectId: body.objectId,
+        to: body.to,
       }));
     }
 

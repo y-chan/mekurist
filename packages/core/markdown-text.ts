@@ -4,10 +4,14 @@ import remarkFrontmatter from 'remark-frontmatter';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 
-interface MarkdownNode {
+export interface MarkdownNode {
   type: string;
   depth?: number;
   value?: string;
+  /** Lists: numbered or bulleted, and the first number. List items: task state. */
+  ordered?: boolean | null;
+  start?: number | null;
+  checked?: boolean | null;
   children?: MarkdownNode[];
   position?: { start: { offset?: number }; end: { offset?: number } };
   data?: { hProperties?: Record<string, unknown> };
@@ -17,11 +21,22 @@ const parser = createProcessor({ format: 'md', remarkPlugins: [remarkFrontmatter
 const mdxParser = createProcessor({ format: 'mdx', remarkPlugins: [remarkFrontmatter, remarkGfm, remarkMath] });
 const editableKinds = new Set(['heading', 'paragraph', 'tableCell']);
 
-function textTargets(tree: MarkdownNode) {
+/**
+ * Editable text targets in document order. A top-level list is one target that
+ * is edited as its Markdown lines, so the paragraphs inside it are not
+ * targets of their own. Lists inside blockquotes or components keep their
+ * paragraphs as separate targets. `lists: false` returns every paragraph, as
+ * before lists were editable; it is used to compare two parses.
+ */
+function textTargets(tree: MarkdownNode, lists = true) {
   const targets: MarkdownNode[] = [];
-  function visit(node: MarkdownNode) {
+  function visit(node: MarkdownNode, parent?: MarkdownNode) {
+    if (lists && node.type === 'list' && parent === tree) {
+      targets.push(node);
+      return;
+    }
     if (editableKinds.has(node.type)) targets.push(node);
-    for (const child of node.children ?? []) visit(child);
+    for (const child of node.children ?? []) visit(child, node);
   }
   visit(tree);
   return targets;
@@ -37,7 +52,8 @@ function anchorId(node: MarkdownNode | undefined): string | undefined {
   return undefined;
 }
 
-function markdownObjects(tree: MarkdownNode, slideId: string) {
+/** Top-level blocks that can be placed on the canvas, with their object IDs. */
+export function markdownObjects(tree: MarkdownNode, slideId: string) {
   const children = tree.children ?? [];
   const seen = new Set<string>();
   const reserved = new Set(children.map((node) => anchorId(node)));
@@ -59,7 +75,7 @@ function markdownObjects(tree: MarkdownNode, slideId: string) {
   });
 }
 
-function parseMarkdown(source: string, format: 'md' | 'mdx') {
+export function parseMarkdown(source: string, format: 'md' | 'mdx') {
   const bom = Number(source.startsWith('﻿'));
   return { bom, tree: (format === 'md' ? parser : mdxParser).parse(source.slice(bom)) as MarkdownNode };
 }
@@ -87,7 +103,7 @@ export function locateMarkdownBlock(source: string, slideId: string, id: string,
 
 /** The kind and text of each editable Markdown target, used to compare two parses. */
 export function markdownTextSignature(source: string, format: 'md' | 'mdx'): string[] {
-  return markdownRanges(source, format).map(({ kind, depth, text }) => `${kind}:${depth ?? ''}:${text}`);
+  return markdownRanges(source, format, false).map(({ kind, depth, text }) => `${kind}:${depth ?? ''}:${text}`);
 }
 
 /** HTML nodes in a Markdown file that MDX would not accept, apart from object anchors. */
@@ -152,10 +168,10 @@ export function anchorMarkdownObjects(
   return updated;
 }
 
-function markdownRanges(source: string, format: 'md' | 'mdx' = 'md') {
+function markdownRanges(source: string, format: 'md' | 'mdx' = 'md', lists = true) {
   const bom = Number(source.startsWith('\uFEFF'));
   const tree = (format === 'md' ? parser : mdxParser).parse(source.slice(bom)) as MarkdownNode;
-  return textTargets(tree).map((node) => {
+  return textTargets(tree, lists).map((node) => {
     let start = node.position!.start.offset! + bom;
     let end = node.position!.end.offset! + bom;
     const original = source.slice(start, end);
@@ -176,6 +192,10 @@ function markdownRanges(source: string, format: 'md' | 'mdx' = 'md') {
       } else {
         end -= /(?:\r\n|\r|\n)[\t ]*(?:=+|-+)[\t ]*$/u.exec(original)?.[0].length ?? 0;
       }
+    } else if (kind === 'list') {
+      // Include the indentation before the first marker, so every line keeps its own.
+      const lineStart = Math.max(source.lastIndexOf('\n', start - 1) + 1, bom);
+      if (!source.slice(lineStart, start).trim()) start = lineStart;
     } else if (kind === 'tableCell') {
       if (original.startsWith('|')) start++;
       if (end > start && /(?:^|[^\\])(?:\\\\)*\|$/u.test(source.slice(start, end))) end--;
@@ -206,16 +226,32 @@ export function replaceMarkdownText(source: string, id: string, text: string, fo
   if (!target) throw new Error('This Markdown text no longer exists.');
   if (text === target.text) return source;
   if (text.includes('\0') || !text.isWellFormed()) throw new Error('Enter valid Markdown text.');
-  if (target.kind !== 'paragraph' && /[\r\n]/u.test(text)) throw new Error('Headings and table cells use a single line.');
-  const value = target.kind === 'tableCell'
+  const isList = target.kind === 'list';
+  if (target.kind !== 'paragraph' && !isList && /[\r\n]/u.test(text)) throw new Error('Headings and table cells use a single line.');
+  const lineEnding = source.includes('\r\n') ? '\r\n' : '\n';
+  let value = target.kind === 'tableCell'
     ? text.trim().replace(/(\\*)\|/gu, (_, slashes: string) => slashes + (slashes.length % 2 ? '|' : '\\|'))
-    : text.replace(/\r\n?|\n/gu, source.includes('\r\n') ? '\r\n' : '\n');
+    : text.replace(/\r\n?|\n/gu, lineEnding);
+  if (isList) {
+    // Blank lines and spaces after the last item are not part of the list.
+    value = value.replace(/\s+$/u, '');
+    if (!value.trim()) throw new Error('Keep at least one list item. To remove the list, select it and press Delete.');
+    if (value === target.text) return source;
+  }
   const suffix = target.separator && target.end < source.length && source[target.end] === '#' ? ' ' : '';
   const updated = source.slice(0, target.start) + target.separator + value + suffix + source.slice(target.end);
   const after = markdownRanges(updated, format);
   if (after.length !== before.length || before.some((range, i) =>
-    range.kind !== after[i].kind || range.depth !== after[i].depth || (i !== index && range.text !== after[i].text))) {
-    throw new Error('Keep this as a single Markdown block or table cell. Edit structural changes in the source file.');
+    range.kind !== after[i].kind || range.depth !== after[i].depth || (i !== index && range.text !== after[i].text)) ||
+    (isList && movableBlockKinds(updated, format).join() !== movableBlockKinds(source, format).join())) {
+    throw new Error(isList
+      ? 'Keep this as one list: start every item with the same kind of marker and keep other blocks out of it. Edit structural changes in the source file.'
+      : 'Keep this as a single Markdown block or table cell. Edit structural changes in the source file.');
   }
   return updated;
+}
+
+/** Node types of the top-level blocks that can be placed on the canvas, in order. */
+function movableBlockKinds(source: string, format: 'md' | 'mdx'): string[] {
+  return (parseMarkdown(source, format).tree.children ?? []).filter((node) => movableKinds.has(node.type)).map((node) => node.type);
 }

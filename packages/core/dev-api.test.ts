@@ -118,6 +118,26 @@ describe('dev API', () => {
     expect(refused.status).toBe(422);
   });
 
+  it('adds a Markdown list and changes its kind', async () => {
+    const headers = { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:4321' };
+    const revision = async () => JSON.parse((await request('/deck/api/project')).body).slides[1].revision as string;
+    const inserted = await request('/deck/api/objects', { method: 'POST', headers, body: JSON.stringify({ id: 'editable', revision: await revision(), kind: 'list' }) });
+    expect(inserted.status).toBe(201);
+    const { objectId } = JSON.parse(inserted.body) as { objectId: string };
+    expect(objectId).toMatch(/^md-block-/);
+    const list = (to: unknown) => request('/deck/api/list', {
+      method: 'PUT', headers, body: JSON.stringify({ id: 'editable', revision: '', objectId, to }),
+    });
+    expect((await list('checklist')).status).toBe(400);
+    expect((await list('numbered')).status).toBe(409);
+    const saved = await request('/deck/api/list', {
+      method: 'PUT', headers, body: JSON.stringify({ id: 'editable', revision: await revision(), objectId, to: 'numbered' }),
+    });
+    expect(saved.status).toBe(200);
+    expect(JSON.parse(saved.body)).toMatchObject({ objectId });
+    expect(JSON.parse(saved.body).project.slides[1].source).toMatch(/\n1\. Item\n$/);
+  });
+
   async function request(
     url: string,
     options: { method?: string; headers?: Record<string, string>; body?: string } = {},
