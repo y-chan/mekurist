@@ -22,7 +22,7 @@ test('changes text and appearance styles from the Inspector and saves them to th
   await page.getByRole('button', { name: 'Bold' }).click();
   await expect(headline).toHaveCSS('font-weight', '400');
   await page.getByRole('button', { name: 'Italic' }).click();
-  await page.getByRole('button', { name: 'Align center' }).click();
+  await page.getByRole('button', { name: 'Align center', exact: true }).click();
   await page.getByLabel('Text color').fill('#cc3300');
   await page.getByLabel('Font family').selectOption({ label: 'Serif' });
   await expect(headline).toHaveCSS('color', 'rgb(204, 51, 0)');

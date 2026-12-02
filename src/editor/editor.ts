@@ -40,6 +40,10 @@ type DragState = {
 	targets: Box[];
 	canvas: HTMLElement;
 	started: boolean;
+	/** Other selected objects that move with the dragged one. */
+	group: { id: string; box: Box; position: { x: number; y: number } }[];
+	/** Images keep their aspect ratio unless Shift is held. */
+	keepAspect: boolean;
 };
 type TextEditSession = {
 	slideId: string;
@@ -89,6 +93,8 @@ const textError = $('#text-editor-error');
 let project: Project | null = null;
 let currentId = '';
 let selectedObjectId = '';
+/** Movable objects selected together with the primary selection. */
+let extraSelection: string[] = [];
 let zoom = 0;
 let fitScale = 0.5;
 let webkitGestureStartScale: number | undefined;
@@ -786,7 +792,45 @@ function eventTargetElement(event: Event | null): Element | null {
 	return event?.target instanceof Element ? event.target : null;
 }
 
-function selectCanvasObject(id: string) {
+function movableById(id: string) {
+	const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
+	return canvas ? [...canvas.querySelectorAll<HTMLElement>('[data-object-id]')].find((element) => element.dataset.objectId === id) ?? null : null;
+}
+
+/** IDs of every selected movable object, primary selection first. */
+function selectionIds(): string[] {
+	const primary = selectedMovableId();
+	if (!primary) return [];
+	const ids = [primary];
+	for (const id of extraSelection) if (!ids.includes(id) && movableById(id)) ids.push(id);
+	return ids;
+}
+
+/** Add an object to the selection or remove it, as Shift-click does. */
+function toggleSelection(id: string) {
+	const element = movableById(id);
+	if (!element) return;
+	const ids = selectionIds();
+	if (ids.includes(id)) {
+		const remaining = ids.filter((candidate) => candidate !== id);
+		extraSelection = remaining.slice(1);
+		selectCanvasObject(remaining[0] ?? '', true);
+	} else if (!ids.length) {
+		selectCanvasObject(id);
+	} else {
+		extraSelection = [...ids];
+		selectCanvasObject(id, true);
+	}
+}
+
+function selectObjects(ids: string[]) {
+	extraSelection = ids.slice(1);
+	selectCanvasObject(ids[0] ?? '', true);
+}
+
+function selectCanvasObject(id: string, keepGroup = false) {
+	if (!keepGroup) extraSelection = [];
+	extraSelection = extraSelection.filter((candidate) => candidate !== id);
 	selectedObjectId = id;
 	const object = selectedElement();
 	if (object) {
@@ -833,6 +877,20 @@ function onCanvasPointerDown(event: PointerEvent) {
 	const object = target.closest<HTMLElement>(canvasObjectSelector);
 	const id = canvasObjectId(object);
 	if (!id) return;
+	const movable = object?.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
+	if ((event.shiftKey || event.metaKey || event.ctrlKey) && movable) {
+		event.preventDefault();
+		toggleSelection(movable);
+		if (selectionIds().includes(movable)) beginPointerAction(event, 'move', movable);
+		return;
+	}
+	if (movable && selectionIds().length > 1 && selectionIds().includes(movable)) {
+		// Dragging one object of a multiple selection moves them all.
+		extraSelection = selectionIds();
+		selectCanvasObject(movable, true);
+		beginPointerAction(event, 'move', movable);
+		return;
+	}
 	selectCanvasObject(id);
 	if (object?.dataset.objectId) beginPointerAction(event, 'move', id);
 	else event.preventDefault();
@@ -848,9 +906,18 @@ function beginPointerAction(event: PointerEvent, mode: DragState['mode'], object
 	const canvasBox = measureElement(element);
 	const position = currentLayout()?.objects[objectId]?.position;
 	const box = { ...canvasBox, ...(position ?? (element.dataset.markdownPlacement ? { x: 0, y: 0 } : {})) };
+	const groupElements = mode === 'move' ? selectionIds().filter((id) => id !== objectId).map(movableById)
+		.filter((peer): peer is HTMLElement => Boolean(peer)) : [];
+	const moving = [element, ...groupElements];
 	const targets = mode === 'move' ? [...canvas.querySelectorAll<HTMLElement>('[data-object-id]')]
-		.filter((peer) => !peer.contains(element) && !element.contains(peer) && peer.getClientRects().length > 0)
+		.filter((peer) => moving.every((item) => !peer.contains(item) && !item.contains(peer)) && peer.getClientRects().length > 0)
 		.map(measureElement) : [];
+	const group = groupElements.map((peer) => {
+		const peerBox = measureElement(peer);
+		const id = peer.dataset.objectId!;
+		const peerPosition = currentLayout()?.objects[id]?.position ?? (peer.dataset.markdownPlacement ? { x: 0, y: 0 } : { x: peerBox.x, y: peerBox.y });
+		return { id, box: peerBox, position: { ...peerPosition } };
+	});
 	drag = {
 		slide: state,
 		mode,
@@ -863,6 +930,8 @@ function beginPointerAction(event: PointerEvent, mode: DragState['mode'], object
 		targets,
 		canvas,
 		started: false,
+		group,
+		keepAspect: element.matches('img, video'),
 	};
 	window.addEventListener('pointermove', onPointerMove);
 	window.addEventListener('pointerup', onPointerUp);
@@ -887,15 +956,33 @@ function onPointerMove(event: PointerEvent) {
 	const dy = pointerY / scale;
 	const spec = objectLayout(drag.objectId);
 	if (drag.mode === 'move') {
-		const movingBox = { ...drag.canvasBox, x: drag.canvasBox.x + dx, y: drag.canvasBox.y + dy };
-		const snapped = snapBox(movingBox, drag.targets, project, 6 / scale);
-		spec.position = {
-			x: Math.round(drag.box.x + snapped.x - drag.canvasBox.x),
-			y: Math.round(drag.box.y + snapped.y - drag.canvasBox.y),
+		// Snap the bounding box of everything that moves.
+		const boxes = [drag.canvasBox, ...drag.group.map((member) => member.box)];
+		const left = Math.min(...boxes.map((box) => box.x));
+		const top = Math.min(...boxes.map((box) => box.y));
+		const bounds = {
+			x: left + dx,
+			y: top + dy,
+			width: Math.max(...boxes.map((box) => box.x + box.width)) - left,
+			height: Math.max(...boxes.map((box) => box.y + box.height)) - top,
 		};
+		const snapped = snapBox(bounds, drag.targets, project, 6 / scale);
+		const moveX = snapped.x - left;
+		const moveY = snapped.y - top;
+		spec.position = { x: Math.round(drag.box.x + moveX), y: Math.round(drag.box.y + moveY) };
+		for (const member of drag.group) {
+			objectLayout(member.id).position = { x: Math.round(member.position.x + moveX), y: Math.round(member.position.y + moveY) };
+		}
 		showSnapGuides(drag.canvas, snapped, scale);
 	} else {
-		spec.size = { width: Math.max(24, Math.round(drag.box.width + dx)), height: Math.max(24, Math.round(drag.box.height + dy)) };
+		let width = Math.max(24, Math.round(drag.box.width + dx));
+		let height = Math.max(24, Math.round(drag.box.height + dy));
+		if (drag.keepAspect !== event.shiftKey && drag.box.width > 0 && drag.box.height > 0) {
+			const ratio = drag.box.width / drag.box.height;
+			if (Math.abs(dx) >= Math.abs(dy) * ratio) height = Math.max(1, Math.round(width / ratio));
+			else width = Math.max(1, Math.round(height * ratio));
+		}
+		spec.size = { width, height };
 	}
 	markLayoutChanged();
 }
@@ -1090,8 +1177,17 @@ function updateSelectionInspector() {
 	const state = currentState();
 	const spec = state?.draft.objects[selectedObjectId] || {};
 	const box = measureElement(selected);
-	$('#object-name').textContent = readableObjectName(selected).slice(0, 28);
-	$('#object-id').textContent = selectedObjectId;
+	const ids = selectionIds();
+	const multiple = ids.length > 1;
+	$('#object-name').textContent = multiple ? `${ids.length} objects` : readableObjectName(selected).slice(0, 28);
+	$('#object-id').textContent = multiple ? ids.join(', ') : selectedObjectId;
+	$('#position-fields').hidden = multiple;
+	$('#align-fields').hidden = !ids.length;
+	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-distribute]')) button.disabled = ids.length < 3 || Boolean(textEdit);
+	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-align-objects]')) {
+		button.disabled = Boolean(textEdit);
+		button.title = `${button.getAttribute('aria-label')} ${multiple ? 'to the selection' : 'to the slide'}`;
+	}
 	const isText = selected.matches(textObjectSelector);
 	$('#layout-fields').hidden = !selected.dataset.objectId;
 	$('#free-layout-fields').hidden = Boolean(selected.dataset.markdownPlacement);
@@ -1145,19 +1241,78 @@ function styleValue(style: LayoutObject['style'], property: string) {
 
 /** Change layout style overrides on the selected object; `undefined` removes one. */
 function setObjectStyle(changes: Record<string, string | number | undefined>) {
-	const id = selectedMovableId();
+	const ids = selectionIds();
 	const layout = currentLayout();
-	if (!id || !layout || textEdit || currentState()?.conflict) return;
-	const spec = layout.objects[id] ?? {};
-	const style = { ...(spec.style ?? {}) };
-	for (const [property, value] of Object.entries(changes)) {
-		if (value === undefined || value === '') delete style[property];
-		else style[property] = value;
+	if (!ids.length || !layout || textEdit || currentState()?.conflict) return;
+	for (const id of ids) {
+		const spec = layout.objects[id] ?? {};
+		const style = { ...(spec.style ?? {}) };
+		for (const [property, value] of Object.entries(changes)) {
+			if (value === undefined || value === '') delete style[property];
+			else style[property] = value;
+		}
+		if (Object.keys(style).length) spec.style = style;
+		else delete spec.style;
+		if (Object.keys(spec).length) layout.objects[id] = spec;
+		else delete layout.objects[id];
 	}
-	if (Object.keys(style).length) spec.style = style;
-	else delete spec.style;
-	if (Object.keys(spec).length) layout.objects[id] = spec;
-	else delete layout.objects[id];
+	markLayoutChanged();
+}
+
+type AlignEdge = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom';
+
+/** Move objects by a canvas offset, whether they are free or offset from document flow. */
+function offsetObject(id: string, element: HTMLElement, dx: number, dy: number) {
+	const box = measureElement(element);
+	const spec = objectLayout(id);
+	const position = spec.position ?? (element.dataset.markdownPlacement ? { x: 0, y: 0 } : { x: box.x, y: box.y });
+	spec.position = { x: Math.round(position.x + dx), y: Math.round(position.y + dy) };
+}
+
+/** Align the selection to its bounds, or a single object to the slide. */
+function alignSelection(edge: AlignEdge) {
+	if (!project || textEdit) return;
+	const members = selectionIds().map((id) => ({ id, element: movableById(id) }))
+		.filter((member): member is { id: string; element: HTMLElement } => Boolean(member.element))
+		.map((member) => ({ ...member, box: measureElement(member.element) }));
+	if (!members.length) return;
+	const bounds = members.length > 1 ? {
+		left: Math.min(...members.map(({ box }) => box.x)),
+		top: Math.min(...members.map(({ box }) => box.y)),
+		right: Math.max(...members.map(({ box }) => box.x + box.width)),
+		bottom: Math.max(...members.map(({ box }) => box.y + box.height)),
+	} : { left: 0, top: 0, right: project.width, bottom: project.height };
+	for (const { id, element, box } of members) {
+		const dx = edge === 'left' ? bounds.left - box.x
+			: edge === 'center' ? (bounds.left + bounds.right) / 2 - (box.x + box.width / 2)
+			: edge === 'right' ? bounds.right - (box.x + box.width) : 0;
+		const dy = edge === 'top' ? bounds.top - box.y
+			: edge === 'middle' ? (bounds.top + bounds.bottom) / 2 - (box.y + box.height / 2)
+			: edge === 'bottom' ? bounds.bottom - (box.y + box.height) : 0;
+		if (Math.round(dx) || Math.round(dy)) offsetObject(id, element, dx, dy);
+	}
+	markLayoutChanged();
+}
+
+/** Give three or more objects equal gaps between their first and last. */
+function distributeSelection(axis: 'horizontal' | 'vertical') {
+	const horizontal = axis === 'horizontal';
+	const members = selectionIds().map((id) => ({ id, element: movableById(id) }))
+		.filter((member): member is { id: string; element: HTMLElement } => Boolean(member.element))
+		.map((member) => ({ ...member, box: measureElement(member.element) }))
+		.sort((left, right) => horizontal ? left.box.x - right.box.x : left.box.y - right.box.y);
+	if (members.length < 3 || textEdit) return;
+	const start = horizontal ? members[0].box.x : members[0].box.y;
+	const last = members.at(-1)!.box;
+	const end = horizontal ? last.x + last.width : last.y + last.height;
+	const total = members.reduce((sum, { box }) => sum + (horizontal ? box.width : box.height), 0);
+	const gap = (end - start - total) / (members.length - 1);
+	let cursor = start;
+	for (const { id, element, box } of members) {
+		const current = horizontal ? box.x : box.y;
+		if (Math.round(cursor - current)) offsetObject(id, element, horizontal ? cursor - current : 0, horizontal ? 0 : cursor - current);
+		cursor += (horizontal ? box.width : box.height) + gap;
+	}
 	markLayoutChanged();
 }
 
@@ -1319,11 +1474,17 @@ function bindStyleControls() {
 	for (const button of appearanceFields.querySelectorAll<HTMLButtonElement>('[data-order]')) {
 		button.addEventListener('click', () => arrangeSelected(button.dataset.order as 'front'));
 	}
+	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-align-objects]')) {
+		button.addEventListener('click', () => alignSelection(button.dataset.alignObjects as AlignEdge));
+	}
+	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-distribute]')) {
+		button.addEventListener('click', () => distributeSelection(button.dataset.distribute as 'horizontal'));
+	}
 }
 
 function updateTextEditHint(selected = selectedElement()) {
 	const state = currentState();
-	textEditHint.hidden = !selected?.matches(textObjectSelector);
+	textEditHint.hidden = !selected?.matches(textObjectSelector) || (!textEdit && selectionIds().length > 1);
 	textEditHint.textContent = 'Double-click the text or press Enter to edit.';
 	if (textEdit) {
 		const kind = selected?.dataset.textKind;
@@ -1536,6 +1697,19 @@ function setInputValue(selector: string, value: number) {
 
 function updateSelectionOverlay() {
 	const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
+	canvas?.querySelectorAll('.editor-group-outline').forEach((outline) => outline.remove());
+	if (canvas) {
+		for (const id of selectionIds().slice(1)) {
+			const element = movableById(id);
+			if (!element) continue;
+			const box = measureElement(element);
+			const outline = document.createElement('div');
+			outline.className = 'editor-group-outline';
+			outline.dataset.outlineFor = id;
+			Object.assign(outline.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.width}px`, height: `${box.height}px` });
+			canvas.append(outline);
+		}
+	}
 	const selected = selectedElement();
 	if (!canvas || !selected || !project) {
 		canvas?.querySelector('.editor-selection-overlay')?.remove();
@@ -1554,7 +1728,7 @@ function updateSelectionOverlay() {
 	overlay.style.width = `${box.width}px`;
 	overlay.style.height = `${box.height}px`;
 	overlay.querySelector('.selection-tag')!.textContent = selected.dataset.textKind === 'tableCell' ? 'Cell' : selected.matches('table') ? 'Table' : selected.dataset.textTarget ? 'Text' : selectedObjectId;
-	overlay.querySelector<HTMLElement>('[data-editor-resize-handle]')!.hidden = !selected.dataset.objectId || Boolean(selected.dataset.markdownPlacement);
+	overlay.querySelector<HTMLElement>('[data-editor-resize-handle]')!.hidden = !selected.dataset.objectId || Boolean(selected.dataset.markdownPlacement) || selectionIds().length > 1;
 	overlay.querySelector<HTMLElement>('[data-editor-move-table]')!.hidden = !selectedMarkdownTable() || Boolean(textEdit);
 }
 
@@ -1791,14 +1965,13 @@ function selectedMovableId(): string | undefined {
 }
 
 async function deleteSelectedObject() {
-	const objectId = selectedMovableId();
-	if (!objectId) return;
-	if (textEdit) return;
+	const objectIds = selectionIds();
+	if (!objectIds.length || textEdit) return;
 	const result = await mutateSlideSource('Could not delete the object.', (state) =>
-		jsonRequest('api/objects', 'DELETE', { id: state.slide.id, revision: state.revision, objectIds: [objectId] }), 'Delete');
+		jsonRequest('api/objects', 'DELETE', { id: state.slide.id, revision: state.revision, objectIds }), 'Delete');
 	if (!result) return;
 	selectCanvasObject('');
-	showToast('Object deleted');
+	showToast(objectIds.length > 1 ? `${objectIds.length} objects deleted` : 'Object deleted');
 }
 
 async function copySelectedObject(): Promise<boolean> {
@@ -2336,8 +2509,54 @@ stageArea.addEventListener('pointerdown', (event) => {
 			? { x: event.clientX, y: event.clientY } : undefined;
 		return;
 	}
-	if (!target?.closest(`${canvasObjectSelector}, [data-editor-resize-handle], [data-editor-move-table]`)) selectCanvasObject('');
+	if (target?.closest('.tool-strip')) return;
+	if (!target?.closest(`${canvasObjectSelector}, [data-editor-resize-handle], [data-editor-move-table]`)) {
+		const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+		if (!additive) selectCanvasObject('');
+		beginMarquee(event, additive);
+	}
 });
+
+/** Drag on empty canvas or pasteboard to select every object the rectangle touches. */
+function beginMarquee(event: PointerEvent, additive: boolean) {
+	if (!project || slideFrame.hidden || !viewport.querySelector('.slide-canvas')) return;
+	const start = { x: event.clientX, y: event.clientY };
+	const initial = additive ? selectionIds() : [];
+	let marquee: HTMLElement | undefined;
+	const onMove = (moveEvent: PointerEvent) => {
+		if (moveEvent.pointerId !== event.pointerId) return;
+		const left = Math.min(start.x, moveEvent.clientX);
+		const top = Math.min(start.y, moveEvent.clientY);
+		const width = Math.abs(moveEvent.clientX - start.x);
+		const height = Math.abs(moveEvent.clientY - start.y);
+		if (!marquee && Math.hypot(width, height) < 4) return;
+		const stageRect = stageArea.getBoundingClientRect();
+		if (!marquee) {
+			marquee = document.createElement('div');
+			marquee.className = 'editor-marquee';
+			marquee.setAttribute('aria-hidden', 'true');
+			stageArea.append(marquee);
+		}
+		Object.assign(marquee.style, { left: `${left - stageRect.left}px`, top: `${top - stageRect.top}px`, width: `${width}px`, height: `${height}px` });
+		const hits = [...viewport.querySelectorAll<HTMLElement>('.slide-canvas [data-object-id]')].filter((element) => {
+			if (element.parentElement?.closest('[data-object-id]')) return false;
+			const rect = element.getBoundingClientRect();
+			return rect.width > 0 && rect.right >= left && rect.left <= left + width && rect.bottom >= top && rect.top <= top + height;
+		}).map((element) => element.dataset.objectId!);
+		const ids = [...initial, ...hits.filter((id) => !initial.includes(id))];
+		if (ids.join() !== selectionIds().join()) selectObjects(ids);
+	};
+	const onUp = (upEvent: PointerEvent) => {
+		if (upEvent.pointerId !== event.pointerId) return;
+		marquee?.remove();
+		window.removeEventListener('pointermove', onMove);
+		window.removeEventListener('pointerup', onUp);
+		window.removeEventListener('pointercancel', onUp);
+	};
+	window.addEventListener('pointermove', onMove);
+	window.addEventListener('pointerup', onUp);
+	window.addEventListener('pointercancel', onUp);
+}
 
 stageArea.addEventListener('pointercancel', (event) => {
 	if (textEdit && event.isPrimary) textEdit.outsidePointerDown = undefined;
@@ -2502,6 +2721,7 @@ window.addEventListener('keydown', (event) => {
 	}
 	if (event.key === 'Escape') {
 		selectedObjectId = '';
+		extraSelection = [];
 		updateSelectionInspector();
 	}
 	if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
@@ -2538,6 +2758,15 @@ window.addEventListener('keydown', (event) => {
 		if (key === 'x' && selectedMovableId() && !textSelected) {
 			event.preventDefault();
 			void cutSelectedObject();
+			return;
+		}
+		if (key === 'a' && currentSlide() && !inObjectList && !textSelected) {
+			event.preventDefault();
+			const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
+			const all = [...(canvas?.querySelectorAll<HTMLElement>('[data-object-id]') ?? [])]
+				.filter((element) => !element.parentElement?.closest('[data-object-id]'))
+				.map((element) => element.dataset.objectId!);
+			selectObjects(all);
 			return;
 		}
 		if ((key === 'b' || key === 'i' || key === 'u') && selectedMovableId() && !movableElement()?.matches('img, [data-mekurist-component="Shape"]')) {
@@ -2602,13 +2831,12 @@ window.addEventListener('keydown', (event) => {
 	if ((!inObjectList && !inSlideList && (horizontalArrow || (verticalArrow && focusedSelection))) && selected?.dataset.objectId) {
 		event.preventDefault();
 		const step = event.shiftKey ? 10 : 1;
-		const box = measureElement(selected);
-		const spec = objectLayout();
-		const position = spec.position ?? (selected.dataset.markdownPlacement ? { x: 0, y: 0 } : { x: box.x, y: box.y });
-		spec.position = {
-			x: position.x + (event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0),
-			y: position.y + (event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0),
-		};
+		const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+		const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+		for (const id of selectionIds()) {
+			const element = movableById(id);
+			if (element) offsetObject(id, element, dx, dy);
+		}
 		markLayoutChanged();
 	}
 });

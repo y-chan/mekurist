@@ -26,6 +26,8 @@ Use the toolbar at the left of the canvas, or press T, R, O or I, to add a text 
 
 The Inspector changes the selected object's font, size, weight, bold, italic, underline, strikethrough, alignment, color, line height and letter spacing, as well as its fill, border, corner radius, opacity, shadow and stacking order. These settings apply to the whole object and are stored as `style` and `zIndex` overrides in the slide's layout file; the source text stays unchanged. ⌘B, ⌘I and ⌘U toggle bold, italic and underline on a selected object.
 
+Shift-click or ⌘-click objects, drag a rectangle over empty canvas, or press ⌘A to select several objects. Dragging any of them, or pressing the arrow keys, moves the whole selection, and Inspector style changes and Delete apply to all of them. The Align buttons line up the selection's edges or centers, or align a single object to the slide; Distribute gives three or more objects equal gaps. Images keep their aspect ratio while resizing unless you hold Shift.
+
 Undo and redo with ⌘Z and ⇧⌘Z (Ctrl+Z and Ctrl+Y elsewhere) or the toolbar buttons. Moves, resizes and bursts of Inspector changes each count as one step, as do added, pasted and deleted objects and saved text edits. Undo returns to the slide where the step happened and restores the source and layout files. When a slide changes on disk outside the editor, its undo steps are discarded so they cannot overwrite the external edit.
 
 Use `pnpm astro dev status`, `pnpm astro dev logs`, and `pnpm astro dev stop` to manage the background editor.

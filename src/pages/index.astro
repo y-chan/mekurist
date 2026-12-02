@@ -125,7 +125,23 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 							<p class="text-edit-hint" id="text-edit-hint" hidden>Double-click the text or press Enter to edit.</p>
 							<p class="text-edit-hint" id="text-editor-status" role="status" hidden></p>
 							<p class="text-edit-hint text-editor-error" id="text-editor-error" role="alert" hidden></p>
+							<div class="style-section align-section" id="align-fields">
+								<div class="property-label"><span>Align</span></div>
+								<div class="segmented arrange-row" role="group" aria-label="Align">
+									<button type="button" class="segment" data-align-objects="left" aria-label="Align left edges"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 1.5v13M4.5 4h8M4.5 10h5" /></svg></button>
+									<button type="button" class="segment" data-align-objects="center" aria-label="Align centers horizontally"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5v13M3.5 4h9M5 10h6" /></svg></button>
+									<button type="button" class="segment" data-align-objects="right" aria-label="Align right edges"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M14 1.5v13M3.5 4h8M6.5 10h5" /></svg></button>
+									<button type="button" class="segment" data-align-objects="top" aria-label="Align top edges"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 2h13M4 4.5v8M10 4.5v5" /></svg></button>
+									<button type="button" class="segment" data-align-objects="middle" aria-label="Align centers vertically"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8h13M4 3.5v9M10 5v6" /></svg></button>
+									<button type="button" class="segment" data-align-objects="bottom" aria-label="Align bottom edges"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 14h13M4 3.5v8M10 6.5v5" /></svg></button>
+								</div>
+								<div class="segmented arrange-row distribute-row" role="group" aria-label="Distribute">
+									<button type="button" class="segment" data-distribute="horizontal" aria-label="Distribute horizontally" title="Distribute horizontally">Distribute ↔</button>
+									<button type="button" class="segment" data-distribute="vertical" aria-label="Distribute vertically" title="Distribute vertically">Distribute ↕</button>
+								</div>
+							</div>
 							<div id="layout-fields">
+								<div id="position-fields">
 								<div class="property-label"><span id="position-label">Position</span><span class="unit-label">PX</span></div>
 								<div class="field-grid">
 									<label class="number-field"><span>X</span><input id="position-x" type="number" step="1" aria-label="X position" /></label>
@@ -139,6 +155,7 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 									</div>
 									<div class="property-label rotation-label"><span>Rotation</span><span class="unit-label">DEG</span></div>
 									<label class="rotation-field"><input id="rotation" type="number" step="1" aria-label="Rotation in degrees"/><span>°</span><span class="rotation-glyph" aria-hidden="true">↻</span></label>
+								</div>
 								</div>
 							</div>
 							<div class="style-section" id="text-style-fields">

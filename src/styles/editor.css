@@ -376,6 +376,10 @@ button { color: inherit; }
 .editor-object:hover { outline: 1px solid var(--ui-selection-hover); outline-offset: 2px; }
 .editor-object:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
 .editor-selection-overlay { position: absolute; z-index: 2147483000; box-sizing: border-box; border: 1px solid var(--ui-selection); pointer-events: none; }
+.editor-group-outline { position: absolute; z-index: 2147483000; box-sizing: border-box; border: 1px dashed var(--ui-selection); pointer-events: none; }
+.editor-marquee { position: absolute; z-index: 4; border: 1px solid var(--ui-selection); background: var(--ui-selection-hover); pointer-events: none; }
+.align-section { margin: 0 0 16px; padding-top: 0; border-top: 0; }
+.distribute-row { margin-top: 8px; }
 .editor-snap-guide { position: absolute; z-index: 2147482999; pointer-events: none; background: var(--ui-snap-guide); }
 .editor-snap-guide[data-axis='x'] { inset: 0 auto 0 clamp(0px, var(--guide-position), calc(100% - var(--guide-width))); width: var(--guide-width); }
 .editor-snap-guide[data-axis='y'] { inset: clamp(0px, var(--guide-position), calc(100% - var(--guide-width))) 0 auto; height: var(--guide-width); }
