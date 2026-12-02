@@ -75,6 +75,7 @@ const slideFrame = $('#slide-frame');
 const viewport = $('#slide-viewport');
 const stageArea = $('#stage-area');
 const stageEmpty = $('#stage-empty');
+const slideLoading = $('#slide-loading');
 const saveLabel = $('#save-label');
 const saveState = $('#save-state');
 const conflictBanner = $('#conflict-banner');
@@ -104,6 +105,11 @@ let panY = 0;
 let drag: DragState | null = null;
 let toastTimer = 0;
 let lastRenderRequest = 0;
+/** The latest render that has not reached the stage yet, and the slide that was current when it started. */
+let pendingRender: { request: number; slideId: string; fromId: string } | undefined;
+let renderSpinnerTimer = 0;
+/** Renders faster than this switch without any loading indicator. */
+const renderSpinnerDelay = 250;
 let textEdit: TextEditSession | undefined;
 let slideMutation = false;
 let objectListFocusId: string | undefined;
@@ -337,6 +343,7 @@ function updateSlideChrome() {
 	const slide = currentSlide();
 	if (!slide) {
 		lastRenderRequest++;
+		endRenderPending();
 		slideFrame.hidden = true;
 		viewport.replaceChildren();
 		clearObjectList();
@@ -415,42 +422,86 @@ function showStageError(message: string) {
 }
 
 async function selectSlide(id: string) {
-	if (id === currentId || !slideStates.has(id)) return;
+	if (id === targetSlideId() || !slideStates.has(id)) return;
 	if (textEdit) {
 		finishTextEditThen(() => void selectSlide(id));
 		return;
 	}
-	currentId = id;
-	selectedObjectId = '';
-	updateSlideChrome();
-	updateSelectionInspector();
-	await renderActiveSlide();
+	await renderSlide(id);
 }
 
 function navigateSlides(direction: -1 | 1, keepListFocus = false) {
 	if (!project) return;
-	const index = project.slides.findIndex((slide) => slide.id === currentId);
+	// Count from the slide that is still loading, so quick key presses are not lost.
+	const from = targetSlideId();
+	const index = project.slides.findIndex((slide) => slide.id === from);
 	const nextSlide = project.slides[index + direction];
 	if (!nextSlide) return;
-	void selectSlide(nextSlide.id);
-	if (keepListFocus) {
-		slideList.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-	}
+	void selectSlide(nextSlide.id).then(() => {
+		if (keepListFocus && currentId === nextSlide.id) {
+			slideList.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+		}
+	});
 }
 
-async function renderActiveSlide() {
-	const slide = currentSlide();
+/**
+ * The slide whose render is still on its way: only the latest request counts,
+ * and code that sets currentId directly replaces a switch that was loading.
+ */
+const pendingSlideId = () => pendingRender?.request === lastRenderRequest && pendingRender.fromId === currentId
+	? pendingRender.slideId
+	: undefined;
+/** The slide that the stage shows next: the one still loading, or the current one. */
+const targetSlideId = () => pendingSlideId() ?? currentId;
+/** False while the stage still shows the previous render, which must not be edited. */
+const canvasReady = () => !slideFrame.hidden && pendingSlideId() === undefined;
+
+/** Keep the previous slide on stage while the next one loads, and only dim it if loading is slow. */
+function beginRenderPending() {
+	if (slideFrame.hidden) {
+		stageEmpty.hidden = false;
+		stageEmpty.innerHTML = '<span class="loading-spinner"></span><p>Preparing your canvas</p>';
+		return;
+	}
+	slideFrame.inert = true;
+	if (renderSpinnerTimer) return;
+	renderSpinnerTimer = window.setTimeout(() => {
+		renderSpinnerTimer = 0;
+		if (pendingSlideId() !== undefined && !slideFrame.hidden) slideLoading.hidden = false;
+	}, renderSpinnerDelay);
+}
+
+function endRenderPending() {
+	window.clearTimeout(renderSpinnerTimer);
+	renderSpinnerTimer = 0;
+	pendingRender = undefined;
+	slideLoading.hidden = true;
+	slideFrame.inert = false;
+}
+
+/** Refresh the stage. A switch that is still loading wins over the slide it is leaving. */
+function renderActiveSlide() {
+	return renderSlide(targetSlideId());
+}
+
+/**
+ * Render a slide and put it on stage. When it is not the current slide, the
+ * switch happens only once its canvas is ready, so the stage never goes blank.
+ */
+async function renderSlide(slideId: string) {
+	const slide = slideStates.get(slideId)?.slide;
 	if (!slide || !project) return;
 	const requestNumber = ++lastRenderRequest;
-	clearObjectList();
-	stageEmpty.hidden = false;
-	stageEmpty.innerHTML = '<span class="loading-spinner"></span><p>Preparing your canvas</p>';
-	slideFrame.hidden = true;
+	pendingRender = { request: requestNumber, slideId, fromId: currentId };
+	beginRenderPending();
+	let shown = false;
 	try {
 		const response = await fetch(`${api('api/render')}?id=${encodeURIComponent(slide.id)}`, { cache: 'no-store' });
 		const html = await response.text();
 		if (!response.ok) throw new Error(html || `Renderer returned ${response.status}.`);
 		if (requestNumber !== lastRenderRequest) return;
+		if (!showRenderedSlide(slideId)) return;
+		shown = true;
 		const wrapper = document.createElement('div');
 		wrapper.innerHTML = html;
 		const parsed = new DOMParser().parseFromString(html, 'text/html');
@@ -483,9 +534,26 @@ async function renderActiveSlide() {
 		updateSelectionInspector();
 	} catch (error) {
 		if (requestNumber !== lastRenderRequest) return;
+		// A slide that fails to render still becomes current, so its error is shown.
+		if (!shown && !showRenderedSlide(slideId)) return;
+		slideFrame.hidden = true;
 		showStageError(error instanceof Error ? error.message : 'The slide could not be rendered.');
 		renderObjectList();
+		updateSelectionInspector();
 	}
+}
+
+/** Finish a render: make its slide current. False when the slide was removed while it loaded. */
+function showRenderedSlide(slideId: string) {
+	endRenderPending();
+	if (!slideStates.has(slideId)) return false;
+	if (slideId !== currentId) {
+		currentId = slideId;
+		selectedObjectId = '';
+		updateSlideChrome();
+	}
+	clearObjectList();
+	return true;
 }
 
 function ensureRenderStyle(node: Element) {
@@ -1587,12 +1655,12 @@ function finishTextEditThen(action: () => void) {
 async function openTextEditor(object: HTMLElement, options: { selectAll?: boolean } = {}) {
 	const state = currentState();
 	const selectionId = canvasObjectId(object);
-	if (!selectionId || !state || slideFrame.hidden || textEdit || state.conflict || slideMutation) return;
+	if (!selectionId || !state || !canvasReady() || textEdit || state.conflict || slideMutation) return;
 	if (state.saving) {
 		await state.savePromise;
 		const selected = selectedElement();
 		if (state !== currentState() || selectedObjectId !== selectionId || !selected?.matches(textObjectSelector) ||
-			textEdit || slideFrame.hidden || state.saving || state.conflict || slideMutation) return;
+			textEdit || !canvasReady() || state.saving || state.conflict || slideMutation) return;
 		object = selected;
 	}
 	window.clearTimeout(state.saveTimer);
@@ -2519,7 +2587,7 @@ stageArea.addEventListener('pointerdown', (event) => {
 
 /** Drag on empty canvas or pasteboard to select every object the rectangle touches. */
 function beginMarquee(event: PointerEvent, additive: boolean) {
-	if (!project || slideFrame.hidden || !viewport.querySelector('.slide-canvas')) return;
+	if (!project || !canvasReady() || !viewport.querySelector('.slide-canvas')) return;
 	const start = { x: event.clientX, y: event.clientY };
 	const initial = additive ? selectionIds() : [];
 	let marquee: HTMLElement | undefined;

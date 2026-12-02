@@ -37,6 +37,7 @@
 	--ui-on-selection: #ffffff;
 	--ui-snap-guide: #1675d9;
 	--ui-slide-backdrop: #ffffff;
+	--ui-slide-scrim: rgba(23, 28, 25, .32);
 	--ui-thumbnail-bg: #f2efe6;
 	--ui-thumbnail-text: #2d352e;
 }

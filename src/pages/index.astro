@@ -95,6 +95,7 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 						<div class="stage-empty" id="stage-empty"><span class="loading-spinner"></span><p>Preparing your canvas</p></div>
 						<div class="slide-frame" id="slide-frame" hidden>
 							<div class="slide-viewport" id="slide-viewport"></div>
+							<div class="slide-loading" id="slide-loading" role="status" aria-label="Preparing your canvas" hidden><span class="loading-spinner"></span></div>
 						</div>
 						<div class="stage-caption"><span class="caption-dot"></span><span id="stage-caption-text">16:9 · 1920 × 1080</span><span class="caption-hint"><span class="kbd">Space</span> + drag to pan</span></div>
 					</div>

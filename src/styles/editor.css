@@ -243,6 +243,7 @@ button { color: inherit; }
 .slide-frame { position: absolute; top: 0; left: 0; overflow: visible; outline: 1px solid var(--ui-slide-frame-outline); outline-offset: -1px; background: var(--ui-slide-backdrop); box-shadow: var(--ui-shadow-stage); }
 .slide-viewport { position: absolute; top: 0; left: 0; transform-origin: top left; background: var(--ui-slide-backdrop); }
 .slide-viewport > .slide-canvas { display: block; overflow: visible; }
+.slide-loading { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; background: var(--ui-slide-scrim); }
 .stage-empty { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--ui-text-faint); font-size: var(--ui-font-size-lg); text-align: center; }
 .stage-empty p { margin: 8px 0 0; }
 .stage-empty strong { color: var(--ui-text-secondary); font-size: var(--ui-font-size-2xl); }

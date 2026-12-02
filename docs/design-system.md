@@ -55,6 +55,7 @@ Elements drawn on top of the slide (selection, snap guides, slide backdrop, thum
 | Status | `--ui-status-ok`, `--ui-status-warn`, `--ui-status-danger` and their `-soft` halos | Save and sync indicators. |
 | Danger | `--ui-danger-surface`, `--ui-danger-border`, `--ui-danger-soft`, `--ui-danger-text` | Conflict banners and error messages. |
 | On the slide | `--ui-selection`, `--ui-selection-hover`, `--ui-on-selection`, `--ui-snap-guide`, `--ui-slide-backdrop`, `--ui-slide-frame-outline`, `--ui-thumbnail-*` | Editing overlays and slide previews. |
+| | `--ui-slide-scrim` | Dims the slide while the next one takes long to load. |
 
 ### Typography
 
