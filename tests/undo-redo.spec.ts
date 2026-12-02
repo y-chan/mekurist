@@ -44,7 +44,7 @@ test('undoes and redoes moves, styles, inserted objects and text edits', async (
   await expect.poll(readLayout).toEqual(originalLayout);
 
   // Source edits: insert a text box, edit its words, then undo both.
-  await page.getByRole('toolbar', { name: 'Insert' }).getByRole('button', { name: 'Text' }).click();
+  await page.getByRole('group', { name: 'Insert' }).getByRole('button', { name: 'Text' }).click();
   const field = stage.getByRole('textbox', { name: 'Text', exact: true });
   await expect(field).toBeFocused();
   await page.keyboard.type('Undo me');
@@ -65,7 +65,7 @@ test('undoes and redoes moves, styles, inserted objects and text edits', async (
 
   // Deleting can be undone too, on a Markdown slide that became MDX.
   await page.locator('#slide-list button[data-slide-id="workflow"]').click();
-  await page.getByRole('toolbar', { name: 'Insert' }).getByRole('button', { name: 'Ellipse' }).click();
+  await page.getByRole('group', { name: 'Insert' }).getByRole('button', { name: 'Ellipse' }).click();
   await expect(stage.locator('[data-object-id="shape"]')).toBeVisible();
   await page.keyboard.press('Delete');
   await expect(stage.locator('[data-object-id="shape"]')).toHaveCount(0);

@@ -127,13 +127,16 @@ test('locks objects against moving, resizing and deleting until they are unlocke
   await expect(listItem.getByRole('img', { name: 'Locked' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeVisible();
 
-  // Clicks and drags pass through a locked object.
+  // A click selects a locked object, but a drag does not move it.
   await page.keyboard.press('Escape');
   await dragBy(page, headline, 80, 40);
+  await expect(page.locator('#object-id')).toHaveText('headline');
+  await page.keyboard.press('Escape');
   await headline.click();
-  await expect(page.locator('#object-properties')).toBeHidden();
+  await expect(page.locator('#object-id')).toHaveText('headline');
+  await expect(stage.locator('.editor-selection-overlay .selection-lock')).toBeVisible();
 
-  // Selected from the object list, it still cannot be nudged or deleted.
+  // Selected from the object list as well, it still cannot be nudged or deleted.
   await listItem.click();
   await expect(page.locator('#object-id')).toHaveText('headline');
   await expect(page.locator('#position-x')).toBeDisabled();

@@ -73,8 +73,10 @@ test('exports the same canvas after visual edits, external changes and duplicati
 
   const duplication = page.waitForResponse((response) =>
     response.url().endsWith('/api/duplicate') && response.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Duplicate slide' }).click();
+  await page.getByRole('tab', { name: 'Slide', exact: true }).click();
+  await page.getByRole('toolbar', { name: 'Slide commands' }).getByRole('button', { name: 'Duplicate slide' }).click();
   const duplicationResponse = await duplication;
+  await page.getByRole('tab', { name: 'Edit', exact: true }).click();
   expect(duplicationResponse.ok(), await duplicationResponse.text()).toBe(true);
   const { id: duplicate, project } = await duplicationResponse.json() as { id: string; project: Project };
   expect(duplicate).not.toBe('introduction');

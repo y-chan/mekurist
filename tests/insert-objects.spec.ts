@@ -13,7 +13,7 @@ test('inserts, copies and deletes text, shapes and images from the toolbar', asy
   await page.goto(workspace.editorUrl);
   const stage = page.locator('#slide-viewport');
   await expect(stage.locator('.slide-canvas')).toHaveAttribute('data-slide-id', 'introduction');
-  const toolbar = page.getByRole('toolbar', { name: 'Insert' });
+  const toolbar = page.getByRole('group', { name: 'Insert' });
 
   await toolbar.getByRole('button', { name: 'Text' }).click();
   const field = stage.getByRole('textbox', { name: 'Text', exact: true });

@@ -96,7 +96,8 @@ test('switches work tabs and runs commands from the Edit and Slide bars', async 
   await slideTab.click();
   await expect(slideBar).toBeVisible();
 
-  // Slide commands: add, duplicate, skip, layout, transition, move and delete.
+  // Slide commands: add, duplicate, move and delete. Slide settings live in the Inspector.
+  await expect(slideBar.getByRole('combobox')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(slideBar.getByRole('button', { name: 'Move slide up' })).toBeDisabled();
   await slideBar.getByRole('button', { name: 'Add slide' }).click();
@@ -108,30 +109,12 @@ test('switches work tabs and runs commands from the Edit and Slide bars', async 
   const copy = (await slideIds())[2];
   await expect(canvas).toHaveAttribute('data-slide-id', copy);
 
-  const skip = slideBar.getByRole('button', { name: 'Skip slide' });
-  await skip.click();
-  await expect(skip).toHaveAttribute('aria-pressed', 'true');
-  await expect.poll(async () => (await manifest()).slides[2].skip).toBe(true);
-  await expect(page.locator(`#slide-list button[data-slide-id="${copy}"]`)).toHaveClass(/is-skipped/);
-
-  const layout = slideBar.getByRole('combobox', { name: 'Layout' });
-  await layout.selectOption('title');
-  await expect(canvas).toHaveAttribute('data-layout', 'title');
-  await expect.poll(async () => (await manifest()).slides[2].layout).toBe('title');
-  await expect(page.getByLabel('Slide layout')).toHaveValue('title');
-  await slideBar.getByRole('combobox', { name: 'Transition' }).selectOption('fade');
-  await expect.poll(async () => (await manifest()).slides[2].transition).toBe('fade');
-
   await slideBar.getByRole('button', { name: 'Move slide up' }).click();
   await expect.poll(async () => (await slideIds())[1]).toBe(copy);
   await slideBar.getByRole('button', { name: 'Delete slide' }).click();
   await expect.poll(async () => (await slideIds()).includes(copy)).toBe(false);
   await page.getByRole('button', { name: 'Undo' }).click();
   await expect.poll(async () => (await slideIds())[1]).toBe(copy);
-
-  // Theme brings the presentation settings into view in the Inspector.
-  await slideBar.getByRole('button', { name: 'Theme' }).click();
-  await expect(page.getByLabel('Theme', { exact: true })).toBeFocused();
 
   // The left rail still switches between slides and objects.
   const slidesTab = page.getByRole('tab', { name: /^Slides/ });

@@ -21,7 +21,7 @@ test('adds, edits, converts and undoes a Markdown list', async ({ page, workspac
 
   await page.locator('#slide-list button[data-slide-id="workflow"]').click();
   await expect(stage.locator('.slide-canvas')).toHaveAttribute('data-slide-id', 'workflow');
-  await page.getByRole('toolbar', { name: 'Insert' }).getByRole('button', { name: 'Bulleted list' }).click();
+  await page.getByRole('group', { name: 'Insert' }).getByRole('button', { name: 'Bulleted list' }).click();
   await expect(field).toBeFocused();
   await expect(field).toHaveValue('- Item');
   await expect.poll(source).toBe(`${original}\n- Item\n`);

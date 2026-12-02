@@ -26,7 +26,7 @@ test('inserts lines and arrows, styles them, drags their endpoints and presents 
   await page.goto(workspace.editorUrl);
   const stage = page.locator('#slide-viewport');
   await expect(stage.locator('.slide-canvas')).toHaveAttribute('data-slide-id', 'introduction');
-  const toolbar = page.getByRole('toolbar', { name: 'Insert' });
+  const toolbar = page.getByRole('group', { name: 'Insert' });
 
   // A line from the toolbar: horizontal, centered, 3px on the 1280px sample slide.
   await toolbar.getByRole('button', { name: 'Line' }).click();

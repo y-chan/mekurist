@@ -133,7 +133,6 @@ const $ = <T extends HTMLElement>(selector: string) => {
 
 const slideList = $('#slide-list');
 const addSlideButton = $<HTMLButtonElement>('#add-slide');
-const duplicateSlideButton = $<HTMLButtonElement>('#duplicate-slide');
 const slideFrame = $('#slide-frame');
 const viewport = $('#slide-viewport');
 const stageArea = $('#stage-area');
@@ -423,7 +422,6 @@ async function renderThumbnail(slide: Slide, preview: HTMLElement, target: HTMLE
 
 function updateSlideActions() {
 	addSlideButton.disabled = !project || slideMutation;
-	duplicateSlideButton.disabled = !currentState() || slideMutation;
 	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-insert]')) button.disabled = !currentState() || slideMutation;
 	if (document.querySelector('#undo-button')) updateHistoryButtons();
 	updateCommandBars();
@@ -671,8 +669,7 @@ function ensureRenderStyle(node: Element) {
 function fitCanvas() {
 	if (!project) return;
 	const rect = stageArea.getBoundingClientRect();
-	// Leave room on both sides for the floating insert toolbar.
-	fitScale = Math.min((rect.width - 136) / project.width, (rect.height - 112) / project.height);
+	fitScale = Math.min((rect.width - 88) / project.width, (rect.height - 112) / project.height);
 	fitScale = Math.min(1, Math.max(0.08, fitScale));
 	renderCamera();
 }
@@ -1029,7 +1026,7 @@ function attachCanvasInteractions(canvas: HTMLElement) {
 		const target = eventTargetElement(event);
 		const text = target?.closest<HTMLElement>(textObjectSelector);
 		const id = canvasObjectId(text);
-		if (textEdit || !id || selectedObjectId === id || lockedTarget(target)) return;
+		if (textEdit || !id || selectedObjectId === id) return;
 		// Focusing a group member from outside the selection, as a right-click
 		// does, selects the whole group like a click.
 		const movable = text?.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
@@ -1094,7 +1091,7 @@ function attachCanvasInteractions(canvas: HTMLElement) {
 	});
 	canvas.addEventListener('pointermove', (event) => {
 		const target = eventTargetElement(event);
-		if (target?.closest(canvasObjectSelector) && !lockedTarget(target)) canvas.classList.add('is-object-hovered');
+		if (target?.closest(canvasObjectSelector)) canvas.classList.add('is-object-hovered');
 		else canvas.classList.remove('is-object-hovered');
 	});
 }
@@ -1116,7 +1113,7 @@ function isLocked(id: string | undefined): boolean {
 	return Boolean(id && currentLayout()?.objects[id]?.locked);
 }
 
-/** True when the target belongs to a locked object. Clicks and drags on the canvas pass through it. */
+/** True when the target belongs to a locked object, which a click selects but never moves. */
 function lockedTarget(target: Element | null | undefined): boolean {
 	return isLocked(target?.closest<HTMLElement>('[data-object-id]')?.dataset.objectId);
 }
@@ -1233,8 +1230,13 @@ function onCanvasPointerDown(event: PointerEvent) {
 		beginPointerAction(event, 'endpoint', selectedObjectId, lineHandle.dataset.editorLineHandle as LineEnd);
 		return;
 	}
-	// Locked objects ignore clicks; the stage starts a marquee instead.
-	if (lockedTarget(target)) return;
+	// A click selects a locked object so it can be unlocked or restyled, but never moves it.
+	if (lockedTarget(target)) {
+		const lockedId = target.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
+		event.preventDefault();
+		if (lockedId) selectCanvasObject(lockedId);
+		return;
+	}
 	const object = target.closest<HTMLElement>(canvasObjectSelector);
 	const id = canvasObjectId(object);
 	if (!id) return;
@@ -4003,12 +4005,9 @@ function editorMenuEntries(): ContextMenuEntry[] {
 // menus, the Inspector and the tool strip, and disable commands by the same rules.
 type BarCommand =
 	| 'cut' | 'copy' | 'paste' | 'duplicate' | 'delete' | 'group' | 'ungroup' | 'lock' | 'arrange' | 'align'
-	| 'add-slide' | 'duplicate-slide' | 'delete-slide' | 'move-slide-up' | 'move-slide-down' | 'skip-slide' | 'slide-size' | 'theme';
+	| 'add-slide' | 'duplicate-slide' | 'delete-slide' | 'move-slide-up' | 'move-slide-down';
 
 const commandArea = $('.work-bar');
-const barLayoutSelect = $<HTMLSelectElement>('#bar-slide-layout');
-const barTransitionSelect = $<HTMLSelectElement>('#bar-slide-transition');
-const barBackgroundInput = $<HTMLInputElement>('#bar-slide-background');
 const ALIGN_COMMANDS: [AlignEdge, string][] = [
 	['left', 'Align left edges'], ['center', 'Align centers horizontally'], ['right', 'Align right edges'],
 	['top', 'Align top edges'], ['middle', 'Align centers vertically'], ['bottom', 'Align bottom edges'],
@@ -4041,9 +4040,6 @@ function commandState(command: BarCommand): { disabled: boolean; pressed?: boole
 		case 'delete-slide': return { disabled: !state || slideMutation };
 		case 'move-slide-up': return { disabled: slideMutation || index <= 0 };
 		case 'move-slide-down': return { disabled: slideMutation || index < 0 || index >= (project?.slides.length ?? 0) - 1 };
-		case 'skip-slide': return { disabled: busy, pressed: Boolean(state?.slide.skip) };
-		case 'slide-size':
-		case 'theme': return { disabled: !project };
 	}
 }
 
@@ -4053,18 +4049,6 @@ function updateCommandBars() {
 		const { disabled, pressed } = commandState(button.dataset.command as BarCommand);
 		button.disabled = disabled;
 		if (pressed !== undefined) setPressed(button, pressed);
-	}
-	const slide = currentSlide();
-	const state = currentState();
-	const designBusy = !slide || designSaving || slideMutation || Boolean(state?.conflict);
-	barLayoutSelect.disabled = designBusy;
-	barBackgroundInput.disabled = designBusy;
-	barTransitionSelect.disabled = !slide || Boolean(state?.conflict || state?.saving);
-	if (slide && project) {
-		if (document.activeElement !== barLayoutSelect) selectValue(barLayoutSelect, slide.slideLayout ?? 'default');
-		if (document.activeElement !== barTransitionSelect) barTransitionSelect.value = slide.transition ?? 'none';
-		setColorField(barBackgroundInput, slide.background ?? resolveTheme(project.theme).background);
-		barBackgroundInput.title = `Background: ${slide.background ?? 'Theme'}`;
 	}
 	for (const refresh of refreshToolbars) refresh();
 }
@@ -4096,15 +4080,6 @@ function openCommandMenu(trigger: HTMLButtonElement, label: string, items: Conte
 	trigger.setAttribute('aria-expanded', 'true');
 }
 
-/** Clear the selection and bring a presentation setting into view in the Inspector. */
-function showPresentationSetting(control: HTMLElement) {
-	whenTextIdle(() => {
-		if (selectionIds().length) selectCanvasObject('');
-		control.scrollIntoView({ block: 'center' });
-		control.focus({ preventScroll: true });
-	});
-}
-
 function runCommand(command: BarCommand, trigger: HTMLButtonElement, fromKeyboard: boolean) {
 	switch (command) {
 		case 'cut': whenTextIdle(() => void cutSelectedObjects()); break;
@@ -4127,9 +4102,6 @@ function runCommand(command: BarCommand, trigger: HTMLButtonElement, fromKeyboar
 		case 'delete-slide': whenTextIdle(() => void deleteSlideById(currentId)); break;
 		case 'move-slide-up': whenTextIdle(() => moveSlideBy(currentId, -1)); break;
 		case 'move-slide-down': whenTextIdle(() => moveSlideBy(currentId, 1)); break;
-		case 'skip-slide': toggleSlideSkip(); break;
-		case 'slide-size': showPresentationSetting(canvasPresetSelect); break;
-		case 'theme': showPresentationSetting(themePresetSelect); break;
 	}
 }
 
@@ -4138,7 +4110,7 @@ function bindCommandBars() {
 	bindTablist($('#work-tabs'), () => updateCommandBars());
 	refreshToolbars = [...commandArea.querySelectorAll<HTMLElement>('[role="toolbar"]')].map(bindToolbar);
 	const mac = shortcutModifier === '⌘';
-	for (const control of commandArea.querySelectorAll<HTMLElement>('[data-command], [data-insert]')) {
+	for (const control of commandArea.querySelectorAll<HTMLElement>('[data-command], [data-insert], #undo-button, #redo-button')) {
 		const name = control.getAttribute('aria-label') ?? control.textContent?.trim() ?? '';
 		const shortcut = control.dataset.shortcut ? formatShortcut(control.dataset.shortcut, mac) : undefined;
 		if (shortcut) control.setAttribute('aria-keyshortcuts', shortcut.aria);
@@ -4173,12 +4145,6 @@ function bindCommandBars() {
 		if (!(event.relatedTarget instanceof Node && commandArea.contains(event.relatedTarget))) updateCommandBars();
 	});
 
-	fillSelect(barLayoutSelect, slideLayouts.map((layout) => [layout.id, layout.label]));
-	barTransitionSelect.replaceChildren(...[...slideTransitionSelect.options].map((option) => option.cloneNode(true)));
-	barLayoutSelect.addEventListener('change', () => void saveSlideLayout(barLayoutSelect.value).finally(updateCommandBars));
-	barTransitionSelect.addEventListener('change', () => void saveSlideTransition(barTransitionSelect.value as Transition).finally(updateCommandBars));
-	barBackgroundInput.addEventListener('input', () => previewCanvasVariable('--slide-background', barBackgroundInput.value));
-	barBackgroundInput.addEventListener('change', () => void saveSlideBackground(barBackgroundInput.value).finally(updateCommandBars));
 	updateCommandBars();
 }
 
@@ -4277,8 +4243,8 @@ stageArea.addEventListener('pointerdown', (event) => {
 			? { x: event.clientX, y: event.clientY } : undefined;
 		return;
 	}
-	if (target?.closest('.tool-strip, .crop-bar')) return;
-	if (!target?.closest(`${canvasObjectSelector}, [data-editor-resize-handle], [data-editor-line-handle], [data-editor-move-table]`) || lockedTarget(target)) {
+	if (target?.closest('.crop-bar')) return;
+	if (!target?.closest(`${canvasObjectSelector}, [data-editor-resize-handle], [data-editor-line-handle], [data-editor-move-table]`)) {
 		const additive = event.shiftKey || event.metaKey || event.ctrlKey;
 		if (!additive) selectCanvasObject('');
 		beginMarquee(event, additive);
@@ -4337,7 +4303,7 @@ stageArea.addEventListener('click', (event) => {
 	const start = textEdit.outsidePointerDown;
 	textEdit.outsidePointerDown = undefined;
 	if (!start || textEdit.input?.contains(target) || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
-	const object = lockedTarget(target) ? null : target.closest<HTMLElement>(canvasObjectSelector);
+	const object = target.closest<HTMLElement>(canvasObjectSelector);
 	const id = canvasObjectId(object) ?? (target.closest('[data-editor-resize-handle], [data-editor-line-handle]') ? selectedObjectId : '');
 	event.preventDefault();
 	finishTextEditThen(() => selectCanvasObject(id));
@@ -4414,7 +4380,6 @@ document.addEventListener('paste', (event) => {
 });
 
 addSlideButton.addEventListener('click', () => void insertEditorSlide('add'));
-duplicateSlideButton.addEventListener('click', () => void insertEditorSlide('duplicate'));
 $('#save-button').addEventListener('click', () => {
 	if (textEdit) void saveText();
 	else void saveLayout();

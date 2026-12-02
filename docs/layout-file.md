@@ -132,9 +132,9 @@ In the editor:
 
 `"locked": true` protects an object's place and existence in the editor:
 
-- Clicks and drags on the canvas pass through a locked object: they start a marquee instead of selecting it. Marquee selection and ⌘A skip it.
+- A click on the canvas selects a locked object, but dragging it does nothing. Marquee selection and ⌘A skip it.
 - It cannot be moved, resized, nudged, aligned, distributed, cut or deleted. When a group is moved, its locked members stay where they are; Delete removes only the unlocked objects of a selection.
-- Select it from the object list, where it shows a lock icon, or right-click it on the canvas. The selection frame shows a lock, the position and size fields are read-only, and **Unlock** (⇧⌘L) is offered in the right-click menu and the Inspector. Its text and styles can still be edited.
+- Click it on the canvas or select it from the object list, where it shows a lock icon. The selection frame shows a lock, the position and size fields are read-only, and **Unlock** (⇧⌘L) is offered in the right-click menu and the Inspector. Its text and styles can still be edited.
 - **Lock** (⌘L) locks every selected object.
 
 ## Copy and paste
