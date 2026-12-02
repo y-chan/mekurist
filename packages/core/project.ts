@@ -401,7 +401,7 @@ export interface ResizeCanvasInput {
   policy?: CanvasPolicy;
 }
 
-const CANVAS_CONFLICT = 'The slide size or layouts changed on disk. Reload them before changing the size.';
+const CANVAS_CONFLICT = 'The slide size or layouts changed on disk since then.';
 /** Keys that a slide-size change and its undo may change in presentation.json or the frontmatter. */
 const CANVAS_SETTING_KEYS = ['width', 'height', 'theme'];
 

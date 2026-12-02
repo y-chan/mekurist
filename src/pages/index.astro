@@ -253,6 +253,18 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 							</div>
 							<div class="section-title presentation-title"><span>Presentation</span><span class="object-kind">ALL SLIDES</span></div>
 							<div class="style-section design-section" id="presentation-design">
+								<div class="property-label"><label for="canvas-preset">Slide size</label><output class="unit-label" id="canvas-size-current" aria-label="Current slide size">—</output></div>
+								<div class="style-row"><select class="style-select" id="canvas-preset" aria-label="Slide size"></select></div>
+								<div class="field-grid">
+									<label class="number-field"><span>W</span><input id="canvas-width" type="number" min="320" max="7680" step="1" aria-label="Slide width" /></label>
+									<label class="number-field"><span>H</span><input id="canvas-height" type="number" min="320" max="7680" step="1" aria-label="Slide height" /></label>
+								</div>
+								<div class="segmented arrange-row canvas-policy" role="group" aria-label="Objects when the size changes">
+									<button type="button" class="segment" data-canvas-policy="scale" aria-pressed="true">Scale content</button>
+									<button type="button" class="segment" data-canvas-policy="keep" aria-pressed="false">Keep positions</button>
+								</div>
+								<div class="style-row canvas-apply-row"><button type="button" class="segment toggle-button canvas-apply" id="apply-canvas-size">Apply size</button></div>
+								<p class="slide-info-copy" id="canvas-policy-hint"></p>
 								<label class="property-label" for="theme-preset">Theme</label>
 								<div class="style-row"><select class="style-select" id="theme-preset" aria-label="Theme"></select></div>
 								<label class="color-field"><span>Background</span><input id="theme-background" type="color" aria-label="Theme background" data-theme-field="background" /><output></output></label>
