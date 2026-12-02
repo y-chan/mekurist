@@ -117,9 +117,8 @@ test('exports the same canvas after visual edits, external changes and duplicati
     await page.keyboard.press('ArrowRight');
     await expect(activeSlide).toHaveAttribute('data-slide-id', duplicate);
     await expect(page.locator('html')).toHaveAttribute('data-test-transition', 'ready');
-    expect(await activeSlide.locator('.slide-canvas').evaluate((canvas) => {
-      return canvas.outerHTML;
-    })).toBe(expectedCanvas);
+    // Magic Move wraps shared text in spans while it plays and removes them when it ends.
+    await expect.poll(() => activeSlide.locator('.slide-canvas').evaluate((canvas) => canvas.outerHTML)).toBe(expectedCanvas);
     await expect.poll(() => activeSlide.locator('img').evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     await page.screenshot({ path: info.outputPath('presenter.png'), animations: 'disabled' });
 

@@ -121,7 +121,7 @@ Attribute values cannot contain `"`, `*/` or line breaks. The editor writes the 
 A skipped slide stays in the project and in the editor, which shows its canvas as usual and dims its thumbnail with a *Skipped* marker. It is not part of the presentation:
 
 - The static build does not render it at all, so its content is not in the published HTML. A `/present/#<id>` link to it opens the first slide, and the editor's **Present** starts at the next presented slide.
-- Keyboard and button navigation, Home and End, and the slide counter work on the presented slides only. A transition between two presented slides uses the `transition` of the later one, as for neighbors.
+- Keyboard and button navigation, Home and End, and the slide counter work on the presented slides only. A move between neighboring presented slides uses the `transition` of the later one; a jump over other slides, such as Home or End, changes the slide directly.
 - `{page}` and `{total}` count presented slides only. A skipped slide shown in the editor has no page number; its header, footer and logo are drawn as usual.
 - A `section` set on a skipped slide still starts a section: later slides inherit it in `{section}`, so skipping a section divider does not change the headers after it.
 - A duplicate of a skipped slide is also skipped, like every other slide setting.
