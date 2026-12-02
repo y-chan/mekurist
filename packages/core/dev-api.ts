@@ -12,6 +12,8 @@ import {
   readProject,
   readSlideObject,
   readSlideText,
+  resizeCanvas,
+  restoreCanvas,
   restoreSlide,
   restoreSlideContent,
   saveImageAsset,
@@ -28,6 +30,7 @@ import {
   type Project,
   type Slide,
 } from './project.js';
+import { isCanvasPolicy } from './canvas.js';
 
 export interface DevApiOptions {
   /** Project directory. Defaults to the Vite server root. */
@@ -58,6 +61,8 @@ interface VitePluginLike {
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_ASSET_BODY_BYTES = 28 * 1024 * 1024;
+/** A slide size snapshot carries every layout file of the project. */
+const MAX_CANVAS_BODY_BYTES = 32 * 1024 * 1024;
 
 /** Vite dev-only plugin that exposes the local project read/save/duplicate API. */
 export function devApi(options: DevApiOptions = {}): VitePluginLike {
@@ -109,7 +114,7 @@ async function handleRequest(
   const apiRoot = `${context.basePrefix}/api`;
   if (!url.pathname.startsWith(`${apiRoot}/`)) return next();
   const route = url.pathname.slice(apiRoot.length);
-  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text', '/transition', '/objects', '/slide-content', '/assets', '/slide-settings', '/presentation'].includes(route)) return next();
+  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text', '/transition', '/objects', '/slide-content', '/assets', '/slide-settings', '/presentation', '/canvas'].includes(route)) return next();
 
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -205,6 +210,28 @@ async function handleRequest(
         settingsRevision: body.settingsRevision,
         ...(body.theme !== undefined ? { theme: body.theme as ThemeSettings | null } : {}),
         ...(body.master !== undefined ? { master: body.master as MasterSettings | null } : {}),
+      }));
+    }
+
+    if (route === '/canvas') {
+      if (request.method !== 'PUT') return methodNotAllowed(response, 'PUT');
+      const body = await readJsonBody(request, MAX_CANVAS_BODY_BYTES);
+      if (isRecord(body) && body.restore !== undefined) {
+        if (typeof body.expect !== 'string' || !isRecord(body.restore)) {
+          return sendJson(response, 400, { error: 'Expected { expect, restore: { format, settings, layouts } }.' });
+        }
+        return sendJson(response, 200, await restoreCanvas(context.root, { expect: body.expect, snapshot: body.restore }));
+      }
+      if (!isRecord(body) || typeof body.settingsRevision !== 'string' ||
+          typeof body.width !== 'number' || typeof body.height !== 'number' ||
+          (body.policy !== undefined && !isCanvasPolicy(body.policy))) {
+        return sendJson(response, 400, { error: 'Expected { settingsRevision, width, height, policy?: "scale" | "keep" }.' });
+      }
+      return sendJson(response, 200, await resizeCanvas(context.root, {
+        settingsRevision: body.settingsRevision,
+        width: body.width,
+        height: body.height,
+        ...(body.policy !== undefined ? { policy: body.policy } : {}),
       }));
     }
 

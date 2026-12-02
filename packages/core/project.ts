@@ -27,6 +27,18 @@ import {
   sourceObjectIds,
   uniqueObjectId,
 } from './objects.js';
+import {
+  canvasTransform,
+  convertLayout,
+  isCanvasDimension,
+  isCanvasPolicy,
+  isIdentityTransform,
+  MAX_CANVAS_SIZE,
+  MIN_CANVAS_SIZE,
+  scaleThemeFontSize,
+  type CanvasPolicy,
+} from './canvas.js';
+import { resolveTheme } from '../renderer/design.js';
 
 export type Transition = 'none' | 'fade' | 'magic-move' | 'text-only';
 
@@ -343,7 +355,8 @@ export async function savePresentationSettings(
 
     if (snapshot.storageFormat === 'single-mdx') {
       const text = snapshot.singleFileText!;
-      const updated = replaceFrontmatterSettings(text, changes);
+      const updated = replaceFrontmatterSettings(text, Object.fromEntries(Object.entries(changes)
+        .map(([key, value]) => [key, Object.keys(value).length ? value : undefined])));
       await assertSafeDestination(snapshot.root, 'presentation.mdx', false);
       await atomicWrite(snapshot.manifestPath, encodeWholeSource(snapshot.manifestBytes, updated), async () => {
         const latest = await readProjectSnapshot(snapshot.root);
@@ -361,6 +374,264 @@ export async function savePresentationSettings(
     }
     return readProject(snapshot.root);
   });
+}
+
+/**
+ * The exact text of every file a slide-size change can touch, used to undo
+ * and redo it byte for byte. See docs/slide-size.md.
+ */
+export interface CanvasSnapshot {
+  /** Hash of `format`, `settings` and `layouts`. Send it as `expect` to restore another snapshot. */
+  revision: string;
+  format: 'split' | 'single-mdx';
+  /**
+   * The whole presentation.json, or the presentation.mdx frontmatter block
+   * together with one line break that follows it (empty without frontmatter).
+   */
+  settings: string;
+  /** Layout file text by slide ID, or null for a slide without a layout file. */
+  layouts: Record<string, string | null>;
+}
+
+export interface ResizeCanvasInput {
+  settingsRevision: string;
+  width: number;
+  height: number;
+  /** `scale` (default) or `keep`. */
+  policy?: CanvasPolicy;
+}
+
+const CANVAS_CONFLICT = 'The slide size or layouts changed on disk. Reload them before changing the size.';
+/** Keys that a slide-size change and its undo may change in presentation.json or the frontmatter. */
+const CANVAS_SETTING_KEYS = ['width', 'height', 'theme'];
+
+/**
+ * Change the canvas size and convert every slide layout with `policy`.
+ *
+ * The layout files are written first and the settings file last, each one
+ * atomically after checking that it still has the bytes this call read. This
+ * is not one transaction: if a later write fails, the files already written
+ * are put back when they still hold what this call wrote. Returns the exact
+ * file contents before and after for undo (see restoreCanvas).
+ */
+export async function resizeCanvas(
+  projectRoot: string,
+  input: ResizeCanvasInput,
+): Promise<{ project: Project; before: CanvasSnapshot; after: CanvasSnapshot }> {
+  if (!isCanvasDimension(input.width) || !isCanvasDimension(input.height)) {
+    throw new ProjectStoreError(`The slide width and height must be whole numbers from ${MIN_CANVAS_SIZE} to ${MAX_CANVAS_SIZE}.`);
+  }
+  const policy = input.policy ?? 'scale';
+  if (!isCanvasPolicy(policy)) throw new ProjectStoreError('The resize policy must be "scale" or "keep".');
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    const { project } = snapshot;
+    if (project.settingsRevision !== input.settingsRevision) {
+      throw new RevisionConflictError('The presentation settings changed on disk. Reload them before saving.');
+    }
+    const before = canvasSnapshotOf(snapshot);
+    if (input.width === project.width && input.height === project.height) return { project, before, after: before };
+
+    const transform = canvasTransform(project, input, policy);
+    const layouts: CanvasFileWrite[] = [];
+    if (!isIdentityTransform(transform)) {
+      for (const slide of snapshot.slides.values()) {
+        if (!slide.layoutBytes) continue;
+        const next = serializeLayout(convertLayout(slide.layout, transform));
+        if (!next.equals(slide.layoutBytes)) {
+          layouts.push({ relative: `slides/${slide.projectSlide.id}.layout.json`, original: slide.layoutBytes, next });
+        }
+      }
+    }
+
+    // Flow text follows the theme size, so it is scaled with everything else.
+    const changes: Record<string, unknown> = { width: input.width, height: input.height };
+    if (policy === 'scale' && transform.scale !== 1) {
+      const fontSize = scaleThemeFontSize(resolveTheme(project.theme).fontSize, transform.scale);
+      const ownTheme = snapshot.storageFormat === 'split' && isRecord(snapshot.manifest.theme) ? snapshot.manifest.theme : project.theme;
+      changes.theme = { ...ownTheme, fontSize };
+    }
+    let settingsBytes: Buffer;
+    if (snapshot.storageFormat === 'single-mdx') {
+      settingsBytes = encodeWholeSource(snapshot.manifestBytes, replaceFrontmatterSettings(snapshot.singleFileText!, changes));
+    } else {
+      let manifest = snapshot.manifest;
+      for (const [key, value] of Object.entries(changes)) manifest = setManifestKey(manifest, key, value);
+      settingsBytes = serializeManifest(manifest);
+    }
+    await commitCanvasFiles(snapshot, layouts, settingsBytes);
+    const latest = await readProjectSnapshot(snapshot.root);
+    return { project: latest.project, before, after: canvasSnapshotOf(latest) };
+  });
+}
+
+/**
+ * Put back a snapshot returned by resizeCanvas or restoreCanvas, for undo and
+ * redo. `expect` is the revision of the snapshot the files must match now;
+ * otherwise nothing is written and the call fails with status 409. Only the
+ * canvas size, the theme and the layout files can change this way.
+ */
+export async function restoreCanvas(
+  projectRoot: string,
+  input: { expect: string; snapshot: unknown },
+): Promise<{ project: Project; snapshot: CanvasSnapshot }> {
+  const target = validateCanvasSnapshot(input.snapshot);
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    const current = canvasSnapshotOf(snapshot);
+    if (current.revision !== input.expect || current.format !== target.format ||
+        canonicalJson(Object.keys(current.layouts).sort()) !== canonicalJson(Object.keys(target.layouts).sort())) {
+      throw new RevisionConflictError(CANVAS_CONFLICT);
+    }
+
+    let settingsBytes: Buffer;
+    if (snapshot.storageFormat === 'single-mdx') {
+      const text = target.settings + splitFrontmatter(snapshot.singleFileText!).body;
+      if (splitFrontmatter(text).prefix !== target.settings) throw new ProjectStoreError('The snapshot frontmatter is invalid.');
+      const data = (raw: string) => {
+        try {
+          return matter(raw).data as Record<string, unknown>;
+        } catch {
+          throw new ProjectStoreError('The snapshot frontmatter is invalid.');
+        }
+      };
+      assertOnlyCanvasKeysDiffer(data(snapshot.singleFileText!), data(text), 'presentation.mdx');
+      settingsBytes = encodeWholeSource(snapshot.manifestBytes, text);
+    } else {
+      assertOnlyCanvasKeysDiffer(snapshot.manifest, parseManifest(target.settings), 'presentation.json');
+      settingsBytes = Buffer.from(target.settings, 'utf8');
+    }
+
+    const layouts: CanvasFileWrite[] = [];
+    for (const [id, text] of Object.entries(target.layouts)) {
+      const original = snapshot.slides.get(id)?.layoutBytes;
+      const next = text === null ? undefined : Buffer.from(text, 'utf8');
+      if (next) parseLayout(text!.replace(/^﻿/u, ''), `Layout of slide "${id}"`);
+      if (original && next ? original.equals(next) : original === next) continue;
+      layouts.push({ relative: `slides/${id}.layout.json`, ...(original ? { original } : {}), ...(next ? { next } : {}) });
+    }
+    await commitCanvasFiles(snapshot, layouts, settingsBytes);
+    const latest = await readProjectSnapshot(snapshot.root);
+    return { project: latest.project, snapshot: canvasSnapshotOf(latest) };
+  });
+}
+
+interface CanvasFileWrite {
+  relative: string;
+  /** Bytes the file must still have; undefined when it must not exist. */
+  original?: Buffer;
+  /** Bytes to write; undefined to remove the file. */
+  next?: Buffer;
+}
+
+/**
+ * Write layout files, then the settings file. Each write checks the file and
+ * the settings file are unchanged since `snapshot`; on failure the files
+ * already written are restored where they still hold the new bytes.
+ */
+async function commitCanvasFiles(snapshot: ProjectSnapshot, layouts: CanvasFileWrite[], settingsBytes: Buffer): Promise<void> {
+  const settingsRelative = snapshot.storageFormat === 'single-mdx' ? 'presentation.mdx' : 'presentation.json';
+  const settings: CanvasFileWrite = { relative: settingsRelative, original: snapshot.manifestBytes, next: settingsBytes };
+  const assertUnchanged = async (file: CanvasFileWrite) => {
+    const now = await readSafeFile(snapshot.root, file.relative, true);
+    if (file.original ? !now?.equals(file.original) : now !== undefined) throw new RevisionConflictError(CANVAS_CONFLICT);
+  };
+  const apply = async (file: CanvasFileWrite, bytes: Buffer | undefined, checks: CanvasFileWrite[]) => {
+    const target = safeJoin(snapshot.root, file.relative);
+    await assertSafeDestination(snapshot.root, file.relative, true);
+    const beforeCommit = async () => {
+      for (const check of checks) await assertUnchanged(check);
+      await assertSafeDestination(snapshot.root, file.relative, true);
+    };
+    if (bytes) {
+      await atomicWrite(target, bytes, beforeCommit);
+    } else {
+      await beforeCommit();
+      await unlink(target).catch((error) => {
+        if (!isCode(error, 'ENOENT')) throw error;
+      });
+    }
+  };
+
+  if (layouts.length) await ensureSlidesDirectory(snapshot.root);
+  const written: CanvasFileWrite[] = [];
+  try {
+    for (const file of layouts) {
+      await apply(file, file.next, [file, settings]);
+      written.push(file);
+    }
+    if (!settingsBytes.equals(snapshot.manifestBytes)) await apply(settings, settingsBytes, [settings]);
+  } catch (error) {
+    for (const file of written.reverse()) {
+      // Put a file back only if it still holds what this call wrote.
+      await apply(file, file.original, [{ relative: file.relative, ...(file.next ? { original: file.next } : {}) }])
+        .catch(() => undefined);
+    }
+    throw error;
+  }
+}
+
+function canvasSnapshotOf(snapshot: ProjectSnapshot): CanvasSnapshot {
+  const settings = snapshot.storageFormat === 'single-mdx'
+    ? splitFrontmatter(snapshot.singleFileText!).prefix
+    : decodeExactUtf8(snapshot.manifestBytes, 'presentation.json');
+  const layouts: Record<string, string | null> = {};
+  for (const slide of snapshot.manifest.slides) {
+    const bytes = snapshot.slides.get(slide.id)?.layoutBytes;
+    layouts[slide.id] = bytes ? decodeExactUtf8(bytes, `slides/${slide.id}.layout.json`) : null;
+  }
+  return { revision: canvasSnapshotRevision(snapshot.storageFormat, settings, layouts), format: snapshot.storageFormat, settings, layouts };
+}
+
+function canvasSnapshotRevision(format: CanvasSnapshot['format'], settings: string, layouts: CanvasSnapshot['layouts']): string {
+  return `sha256:${createHash('sha256').update(canonicalJson({ format, settings, layouts })).digest('hex')}`;
+}
+
+function validateCanvasSnapshot(value: unknown): Omit<CanvasSnapshot, 'revision'> {
+  const invalid = () => new ProjectStoreError('Expected a slide size snapshot { format, settings, layouts }.');
+  if (!isRecord(value) || (value.format !== 'split' && value.format !== 'single-mdx') ||
+      typeof value.settings !== 'string' || !value.settings.isWellFormed() || value.settings.includes('\0') || !isRecord(value.layouts)) {
+    throw invalid();
+  }
+  const layouts: Record<string, string | null> = Object.create(null) as Record<string, string | null>;
+  for (const [id, text] of Object.entries(value.layouts)) {
+    if (!SAFE_SLIDE_ID.test(id)) throw invalid();
+    if (text !== null && (typeof text !== 'string' || !text.isWellFormed() || text.includes('\0'))) throw invalid();
+    layouts[id] = text;
+  }
+  return { format: value.format, settings: value.settings, layouts };
+}
+
+/** Fail unless the two settings objects differ only in width, height and theme, and those are valid. */
+function assertOnlyCanvasKeysDiffer(current: Record<string, unknown>, next: Record<string, unknown>, label: string): void {
+  const rest = (data: Record<string, unknown>) => Object.fromEntries(Object.entries(data).filter(([key]) => !CANVAS_SETTING_KEYS.includes(key)));
+  if (canonicalJson(rest(current)) !== canonicalJson(rest(next))) {
+    throw new ProjectStoreError(`The snapshot changes more than the slide size and theme of ${label}.`);
+  }
+  if ((next.width !== undefined && !isPositiveFinite(next.width)) || (next.height !== undefined && !isPositiveFinite(next.height))) {
+    throw new ProjectStoreError(`The snapshot width and height of ${label} must be positive numbers.`);
+  }
+  if (next.theme != null) validateTheme(next.theme, `${label} theme`);
+}
+
+/**
+ * Split presentation.mdx text into its frontmatter block (including the line
+ * break after the closing `---` and one more line break, if present) and the
+ * rest. Without frontmatter the prefix is empty.
+ */
+function splitFrontmatter(text: string): { prefix: string; body: string } {
+  if (!text.startsWith('---') || text[3] === '-') return { prefix: '', body: text };
+  const firstLineEnd = text.search(/\r?\n/u);
+  if (firstLineEnd < 0) return { prefix: '', body: text };
+  const close = text.indexOf('\n---', text.indexOf('\n', firstLineEnd));
+  if (close < 0) return { prefix: '', body: text };
+  let end = close + 4;
+  for (let breaks = 0; breaks < 2; breaks++) {
+    if (text.startsWith('\r\n', end)) end += 2;
+    else if (text[end] === '\n') end += 1;
+    else break;
+  }
+  return { prefix: text.slice(0, end), body: text.slice(end) };
 }
 
 /** Rewrite presentation.json if neither it nor the given slide changed since the snapshot. */
@@ -1714,7 +1985,7 @@ function validateCssValue(value: unknown, label: string): string {
  * Replace `theme` and/or `master` in the presentation.mdx frontmatter. Other
  * keys keep their YAML text and everything after the frontmatter keeps its bytes.
  */
-function replaceFrontmatterSettings(text: string, changes: { theme?: ThemeSettings; master?: MasterSettings }): string {
+function replaceFrontmatterSettings(text: string, changes: Record<string, unknown>): string {
   const lineEnding = text.includes('\r\n') ? '\r\n' : '\n';
   // gray-matter's YAML engine (js-yaml) is not in its type declarations.
   const yamlEngine = (matter as unknown as { engines: { yaml: { parse(input: string): unknown; stringify(data: object): string } } }).engines.yaml;
@@ -1745,8 +2016,9 @@ function replaceFrontmatterSettings(text: string, changes: { theme?: ThemeSettin
   const original = parse(yaml);
   const expected: Record<string, unknown> = { ...original };
   let edited = yaml;
+  // A key set to undefined is removed.
   for (const [key, value] of Object.entries(changes)) {
-    const keep = Object.keys(value).length > 0;
+    const keep = value !== undefined;
     if (keep) expected[key] = value;
     else delete expected[key];
     edited = replaceTopLevelYamlKey(edited, key, keep ? yamlEngine.stringify({ [key]: value }) : '');
@@ -1812,6 +2084,15 @@ function cloneDefaultLayout(): SlideLayout {
 function decodeUtf8(bytes: Buffer, filename: string): string {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new ProjectStoreError(`${filename} must be UTF-8 text.`);
+  }
+}
+
+/** Decode UTF-8 and keep a byte order mark, so the text encodes back to the same bytes. */
+function decodeExactUtf8(bytes: Buffer, filename: string): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     throw new ProjectStoreError(`${filename} must be UTF-8 text.`);
   }
