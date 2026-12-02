@@ -7,7 +7,9 @@ import {
   locateMarkdownBlock,
   markdownBlockIds,
   markdownHtmlNodes,
+  markdownObjects,
   markdownTextSignature,
+  parseMarkdown,
 } from './markdown-text.js';
 
 const mdxParser = createProcessor({ format: 'mdx', remarkPlugins: [remarkFrontmatter, remarkGfm, remarkMath] });
@@ -165,6 +167,69 @@ export function readObjectSource(source: string, objectId: string, slideId: stri
   const block = locateMarkdownBlock(source, slideId, objectId, format);
   if (!block) throw new Error(`Object "${objectId}" was not found in the slide source.`);
   return source.slice(block.contentStart, block.end);
+}
+
+/** A copied object: its ID and its exact source, without a Markdown anchor comment. */
+export interface ObjectSource {
+  id: string;
+  start: number;
+  end: number;
+  snippet: string;
+}
+
+/** Source ranges of every JSX object and Markdown block, keyed by ID. */
+function objectRanges(source: string, slideId: string, format: 'md' | 'mdx') {
+  const jsx = new Map<string, JsxObject[]>();
+  if (format === 'mdx') {
+    for (const object of listJsxObjects(source)) jsx.set(object.id, [...(jsx.get(object.id) ?? []), object]);
+  }
+  const { tree, bom } = parseMarkdown(source, format);
+  const markdown = new Map<string, { start: number; end: number }>();
+  for (const { node, id } of markdownObjects(tree, slideId)) {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start !== undefined && end !== undefined) markdown.set(id, { start: start + bom, end: end + bom });
+  }
+  return { jsx, markdown };
+}
+
+/**
+ * Read several objects at once, like readObjectSource, in source order. An
+ * object inside another requested object is left out because the outer
+ * object's source already contains it.
+ */
+export function readObjectSources(source: string, objectIds: readonly string[], slideId: string, format: 'md' | 'mdx'): ObjectSource[] {
+  const { jsx, markdown } = objectRanges(source, slideId, format);
+  const found = [...new Set(objectIds)].map((id) => {
+    const matches = jsx.get(id) ?? [];
+    const range = matches.length === 1 ? matches[0] : markdown.get(id);
+    if (!range) throw new Error(`Object "${id}" was not found in the slide source.`);
+    return { id, start: range.start, end: range.end };
+  }).sort((left, right) => left.start - right.start || right.end - left.end);
+  const outer: ObjectSource[] = [];
+  for (const range of found) {
+    const container = outer.at(-1);
+    if (container && range.start >= container.start && range.end <= container.end) continue;
+    outer.push({ ...range, snippet: source.slice(range.start, range.end) });
+  }
+  return outer;
+}
+
+/**
+ * Every object ID of a slide's source in source order: JSX objects, and
+ * Markdown blocks that do not contain one (MDX reads a one-line JSX element as
+ * a paragraph around it).
+ */
+export function orderedObjectIds(source: string, slideId: string, format: 'md' | 'mdx'): string[] {
+  const { jsx, markdown } = objectRanges(source, slideId, format);
+  const elements = [...jsx.values()].flat();
+  const ranges = [
+    ...elements.map((object) => ({ id: object.id, start: object.start })),
+    ...[...markdown]
+      .filter(([, range]) => !elements.some((object) => object.start >= range.start && object.end <= range.end))
+      .map(([id, range]) => ({ id, start: range.start })),
+  ];
+  return [...new Set(ranges.sort((left, right) => left.start - right.start).map((range) => range.id))];
 }
 
 /**
