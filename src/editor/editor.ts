@@ -10,6 +10,7 @@ import { dropLoneGroups, groupMemberIds, nextGroupId } from '../../packages/core
 import { resolveTheme, slideLayouts, themePresets } from '../../packages/renderer/design';
 import type { InlineTextRun } from '../../packages/core/text-format';
 import { attachCanvasPan } from './canvas-pan';
+import { bindTablist, bindToolbar, formatShortcut } from './command-bar';
 import { createContextMenu, type ContextMenuEntry } from './context-menu';
 import { insertRichText, mountRichText, readRichText } from './rich-text';
 import { snapBox, type SnapResult } from './snapping';
@@ -424,6 +425,7 @@ function updateSlideActions() {
 	duplicateSlideButton.disabled = !currentState() || slideMutation;
 	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-insert]')) button.disabled = !currentState() || slideMutation;
 	if (document.querySelector('#undo-button')) updateHistoryButtons();
+	updateCommandBars();
 }
 
 function updateSlideChrome() {
@@ -1547,6 +1549,7 @@ function updateSelectionInspector() {
 		enteredGroup = undefined;
 		viewport.querySelector('.editor-selection-overlay')?.remove();
 		syncObjectListSelection();
+		updateCommandBars();
 		return;
 	}
 	const state = currentState();
@@ -1584,6 +1587,7 @@ function updateSelectionInspector() {
 	updateArrangementInspector(ids);
 	updateSelectionOverlay();
 	syncObjectListSelection();
+	updateCommandBars();
 }
 
 /** The Group, Ungroup and Lock buttons, and the geometry fields of locked objects. */
@@ -3386,6 +3390,7 @@ function updateDesignInspector() {
 	}
 	$('#master-logo-value').textContent = project.master?.logo ?? 'None';
 	updateCanvasControls();
+	updateCommandBars();
 }
 
 function canvasDraftSize() {
@@ -3604,6 +3609,14 @@ async function chooseLogo(file: File) {
 	}
 }
 
+function saveSlideLayout(layout: string) {
+	return saveSlideSettings({ layout: layout === 'default' ? null : layout }, 'Change layout');
+}
+
+function saveSlideBackground(background: string) {
+	return saveSlideSettings({ background }, 'Change background');
+}
+
 function bindDesignControls() {
 	bindCanvasControls();
 	fillSelect(slideLayoutSelect, slideLayouts.map((layout) => [layout.id, layout.label]));
@@ -3611,15 +3624,12 @@ function bindDesignControls() {
 	for (const select of document.querySelectorAll<HTMLSelectElement>('[data-theme-font]')) {
 		fillSelect(select, [['', select.id === 'theme-font' ? 'Theme body font' : 'Theme heading font'], ...THEME_FONTS]);
 	}
-	slideLayoutSelect.addEventListener('change', () => {
-		const value = slideLayoutSelect.value;
-		void saveSlideSettings({ layout: value === 'default' ? null : value }, 'Change layout');
-	});
+	slideLayoutSelect.addEventListener('change', () => void saveSlideLayout(slideLayoutSelect.value));
 	slideSectionInput.addEventListener('change', () => {
 		void saveSlideSettings({ section: slideSectionInput.value.trim() || null }, 'Change section');
 	});
 	slideBackgroundInput.addEventListener('input', () => previewCanvasVariable('--slide-background', slideBackgroundInput.value));
-	slideBackgroundInput.addEventListener('change', () => void saveSlideSettings({ background: slideBackgroundInput.value }, 'Change background'));
+	slideBackgroundInput.addEventListener('change', () => void saveSlideBackground(slideBackgroundInput.value));
 	$('#clear-slide-background').addEventListener('click', (event) => {
 		event.preventDefault();
 		void saveSlideSettings({ background: null }, 'Change background');
@@ -3879,6 +3889,189 @@ function editorMenuEntries(): ContextMenuEntry[] {
 		{ type: 'separator' },
 		{ label: currentSlide() ? 'Present from this slide' : 'Present', action: () => openPresenter() },
 	];
+}
+
+// Top command bars. The Edit and Slide tabs run the same functions as the context
+// menus, the Inspector and the tool strip, and disable commands by the same rules.
+type BarCommand =
+	| 'cut' | 'copy' | 'paste' | 'duplicate' | 'delete' | 'group' | 'ungroup' | 'lock' | 'arrange' | 'align'
+	| 'add-slide' | 'duplicate-slide' | 'delete-slide' | 'move-slide-up' | 'move-slide-down' | 'skip-slide' | 'slide-size' | 'theme';
+
+const commandArea = $('.work-bar');
+const barLayoutSelect = $<HTMLSelectElement>('#bar-slide-layout');
+const barTransitionSelect = $<HTMLSelectElement>('#bar-slide-transition');
+const barBackgroundInput = $<HTMLInputElement>('#bar-slide-background');
+const ALIGN_COMMANDS: [AlignEdge, string][] = [
+	['left', 'Align left edges'], ['center', 'Align centers horizontally'], ['right', 'Align right edges'],
+	['top', 'Align top edges'], ['middle', 'Align centers vertically'], ['bottom', 'Align bottom edges'],
+];
+const ARRANGE_COMMANDS: ['front' | 'forward' | 'backward' | 'back', string][] = [
+	['front', 'Bring to front'], ['forward', 'Bring forward'], ['backward', 'Send backward'], ['back', 'Send to back'],
+];
+let refreshToolbars: (() => void)[] = [];
+let commandMenuTrigger: HTMLButtonElement | undefined;
+let commandMenuClosed = { trigger: undefined as HTMLButtonElement | undefined, at: -Infinity };
+
+function commandState(command: BarCommand): { disabled: boolean; pressed?: boolean } {
+	const state = currentState();
+	const busy = !state || Boolean(state.conflict) || slideMutation;
+	const ids = selectionIds();
+	const index = project?.slides.findIndex((slide) => slide.id === currentId) ?? -1;
+	switch (command) {
+		case 'cut': return { disabled: busy || !ids.length || isLocked(selectedMovableId()) };
+		case 'copy': return { disabled: !state || !ids.length };
+		case 'paste': return { disabled: busy || !objectClipboard };
+		case 'duplicate': return { disabled: busy || !ids.length };
+		case 'delete': return { disabled: busy || !ids.length || ids.every(isLocked) };
+		case 'group': return { disabled: busy || !selectionCommands(ids).group };
+		case 'ungroup': return { disabled: busy || !selectionCommands(ids).ungroup };
+		case 'lock': return { disabled: busy || !ids.length, pressed: selectionCommands(ids).unlock };
+		case 'arrange':
+		case 'align': return { disabled: busy || !ids.length };
+		case 'add-slide': return { disabled: !project || slideMutation };
+		case 'duplicate-slide':
+		case 'delete-slide': return { disabled: !state || slideMutation };
+		case 'move-slide-up': return { disabled: slideMutation || index <= 0 };
+		case 'move-slide-down': return { disabled: slideMutation || index < 0 || index >= (project?.slides.length ?? 0) - 1 };
+		case 'skip-slide': return { disabled: busy, pressed: Boolean(state?.slide.skip) };
+		case 'slide-size':
+		case 'theme': return { disabled: !project };
+	}
+}
+
+/** Enable, disable and press the command bar controls for the current slide and selection. */
+function updateCommandBars() {
+	for (const button of commandArea.querySelectorAll<HTMLButtonElement>('[data-command]')) {
+		const { disabled, pressed } = commandState(button.dataset.command as BarCommand);
+		button.disabled = disabled;
+		if (pressed !== undefined) setPressed(button, pressed);
+	}
+	const slide = currentSlide();
+	const state = currentState();
+	const designBusy = !slide || designSaving || slideMutation || Boolean(state?.conflict);
+	barLayoutSelect.disabled = designBusy;
+	barBackgroundInput.disabled = designBusy;
+	barTransitionSelect.disabled = !slide || Boolean(state?.conflict || state?.saving);
+	if (slide && project) {
+		if (document.activeElement !== barLayoutSelect) selectValue(barLayoutSelect, slide.slideLayout ?? 'default');
+		if (document.activeElement !== barTransitionSelect) barTransitionSelect.value = slide.transition ?? 'none';
+		setColorField(barBackgroundInput, slide.background ?? resolveTheme(project.theme).background);
+		barBackgroundInput.title = `Background: ${slide.background ?? 'Theme'}`;
+	}
+	for (const refresh of refreshToolbars) refresh();
+}
+
+function arrangeMenuEntries(): ContextMenuEntry[] {
+	const disabled = commandState('arrange').disabled;
+	return ARRANGE_COMMANDS.map(([order, label]) => ({ label, disabled, action: () => whenTextIdle(() => arrangeSelected(order)) }));
+}
+
+function alignMenuEntries(): ContextMenuEntry[] {
+	const disabled = commandState('align').disabled;
+	return [
+		...ALIGN_COMMANDS.map(([edge, label]) => ({ label, disabled, action: () => whenTextIdle(() => alignSelection(edge)) })),
+		{ type: 'separator' },
+		...(['horizontal', 'vertical'] as const).map((axis) => ({
+			label: `Distribute ${axis}ly`,
+			disabled: disabled || selectionIds().length < 3,
+			action: () => whenTextIdle(() => distributeSelection(axis)),
+		})),
+	];
+}
+
+/** Open an Arrange or Align menu below its button, like a menu button. */
+function openCommandMenu(trigger: HTMLButtonElement, label: string, items: ContextMenuEntry[], fromKeyboard: boolean) {
+	const rect = trigger.getBoundingClientRect();
+	contextMenu.open({ label, items, x: rect.left, y: rect.bottom + 4, focusFirstItem: fromKeyboard });
+	if (!contextMenu.isOpen()) return;
+	commandMenuTrigger = trigger;
+	trigger.setAttribute('aria-expanded', 'true');
+}
+
+/** Clear the selection and bring a presentation setting into view in the Inspector. */
+function showPresentationSetting(control: HTMLElement) {
+	whenTextIdle(() => {
+		if (selectionIds().length) selectCanvasObject('');
+		control.scrollIntoView({ block: 'center' });
+		control.focus({ preventScroll: true });
+	});
+}
+
+function runCommand(command: BarCommand, trigger: HTMLButtonElement, fromKeyboard: boolean) {
+	switch (command) {
+		case 'cut': whenTextIdle(() => void cutSelectedObject()); break;
+		case 'copy':
+			whenTextIdle(() => void copySelectedObject().then((copied) => {
+				if (copied) showToast('Copied');
+				updateCommandBars();
+			}));
+			break;
+		case 'paste': whenTextIdle(() => void pasteObject()); break;
+		case 'duplicate': whenTextIdle(() => void duplicateSelectedObject()); break;
+		case 'delete': whenTextIdle(() => void deleteSelectedObject()); break;
+		case 'group': whenTextIdle(groupSelection); break;
+		case 'ungroup': whenTextIdle(ungroupSelection); break;
+		case 'lock': whenTextIdle(() => setSelectionLocked(!selectionCommands(selectionIds()).unlock)); break;
+		case 'arrange': openCommandMenu(trigger, 'Arrange', arrangeMenuEntries(), fromKeyboard); break;
+		case 'align': openCommandMenu(trigger, 'Align', alignMenuEntries(), fromKeyboard); break;
+		case 'add-slide': void insertEditorSlide('add'); break;
+		case 'duplicate-slide': void insertEditorSlide('duplicate'); break;
+		case 'delete-slide': whenTextIdle(() => void deleteSlideById(currentId)); break;
+		case 'move-slide-up': whenTextIdle(() => moveSlideBy(currentId, -1)); break;
+		case 'move-slide-down': whenTextIdle(() => moveSlideBy(currentId, 1)); break;
+		case 'skip-slide': toggleSlideSkip(); break;
+		case 'slide-size': showPresentationSetting(canvasPresetSelect); break;
+		case 'theme': showPresentationSetting(themePresetSelect); break;
+	}
+}
+
+function bindCommandBars() {
+	bindTablist($('#rail-tabs'));
+	bindTablist($('#work-tabs'), () => updateCommandBars());
+	refreshToolbars = [...commandArea.querySelectorAll<HTMLElement>('[role="toolbar"]')].map(bindToolbar);
+	const mac = shortcutModifier === '⌘';
+	for (const control of commandArea.querySelectorAll<HTMLElement>('[data-command], [data-insert]')) {
+		const name = control.getAttribute('aria-label') ?? control.textContent?.trim() ?? '';
+		const shortcut = control.dataset.shortcut ? formatShortcut(control.dataset.shortcut, mac) : undefined;
+		if (shortcut) control.setAttribute('aria-keyshortcuts', shortcut.aria);
+		if (!control.title) control.title = shortcut ? `${name} (${shortcut.label})` : name;
+	}
+	for (const button of commandArea.querySelectorAll<HTMLButtonElement>('[data-command]')) {
+		const command = button.dataset.command as BarCommand;
+		button.addEventListener('click', (event) => {
+			// A click on the button of an open menu closes it; the menu closed on pointerdown.
+			if (commandMenuClosed.trigger === button && event.timeStamp - commandMenuClosed.at < 400) return;
+			runCommand(command, button, event.detail === 0);
+		});
+		if (button.getAttribute('aria-haspopup') === 'menu') {
+			button.addEventListener('keydown', (event) => {
+				if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+				event.preventDefault();
+				event.stopPropagation();
+				runCommand(command, button, true);
+			});
+		}
+	}
+	new MutationObserver(() => {
+		if (!contextMenu.element.hidden || !commandMenuTrigger) return;
+		commandMenuTrigger.setAttribute('aria-expanded', 'false');
+		commandMenuClosed = { trigger: commandMenuTrigger, at: performance.now() };
+		commandMenuTrigger = undefined;
+	}).observe(contextMenu.element, { attributes: true, attributeFilter: ['hidden'] });
+	// Copy and paste from the keyboard or a context menu do not refresh the bars,
+	// so refresh them when the pointer or focus arrives.
+	commandArea.addEventListener('pointerenter', () => updateCommandBars());
+	commandArea.addEventListener('focusin', (event) => {
+		if (!(event.relatedTarget instanceof Node && commandArea.contains(event.relatedTarget))) updateCommandBars();
+	});
+
+	fillSelect(barLayoutSelect, slideLayouts.map((layout) => [layout.id, layout.label]));
+	barTransitionSelect.replaceChildren(...[...slideTransitionSelect.options].map((option) => option.cloneNode(true)));
+	barLayoutSelect.addEventListener('change', () => void saveSlideLayout(barLayoutSelect.value).finally(updateCommandBars));
+	barTransitionSelect.addEventListener('change', () => void saveSlideTransition(barTransitionSelect.value as Transition).finally(updateCommandBars));
+	barBackgroundInput.addEventListener('input', () => previewCanvasVariable('--slide-background', barBackgroundInput.value));
+	barBackgroundInput.addEventListener('change', () => void saveSlideBackground(barBackgroundInput.value).finally(updateCommandBars));
+	updateCommandBars();
 }
 
 function contextMenuPoint(event: MouseEvent, target: Element, fromPointer: boolean) {
@@ -4145,6 +4338,7 @@ $('#theme-toggle').addEventListener('click', () => {
 });
 bindStyleControls();
 bindDesignControls();
+bindCommandBars();
 slideTransitionSelect.addEventListener('change', () => void saveSlideTransition(slideTransitionSelect.value as Transition));
 ['position-x', 'position-y', 'size-width', 'size-height', 'rotation'].forEach((id) => {
 	$(`#${id}`).addEventListener('input', updateObjectFromInput);
