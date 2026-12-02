@@ -9,6 +9,7 @@ A slide's geometry and style overrides live in `slides/<id>.layout.json`, next t
     "caption": {
       "position": { "x": 120, "y": 880 },
       "size": { "width": 640, "height": 60 },
+      "verticalAlign": "middle",
       "style": { "color": "#536371", "fontSize": 28 },
       "group": "group-1"
     },
@@ -32,6 +33,7 @@ A slide's geometry and style overrides live in `slides/<id>.layout.json`, next t
 | `rotation` | number | Clockwise rotation in degrees. |
 | `zIndex` | number | Stacking order. |
 | `crop` | `{ "x": number, "y": number, "width": number, "height": number }` | Visible region of an `Image`, as fractions of the image's natural width and height. See [Crop](#crop). |
+| `verticalAlign` | `"top"`, `"middle"` or `"bottom"` | Where the object's content sits inside its box. See [Vertical alignment](#vertical-alignment). |
 | `style` | object | Camel-cased CSS properties, for example `fontSize` or `borderRadius`. Numbers are pixels except for unitless properties such as `opacity` and `fontWeight`. |
 | `group` | string | Group ID, made of 1–64 letters, digits and hyphens, for example `group-1`. Every object with the same value is a member of that group. |
 | `locked` | `true` | The object cannot be moved, resized or deleted in the editor. `false` is accepted and dropped, so the file only ever contains `true`. |
@@ -79,6 +81,40 @@ The image is `1 / width` times as wide as the frame and `1 / height` times as ta
 Double-click a selected image, press Enter, or choose **Crop** in the Inspector or the right-click menu. The frame stays where it is and the whole image appears dimmed around it. Drag the image or press the arrow keys (Shift for 10 px) to move it inside the frame, and use the **Zoom** slider below the slide to scale it from 100 % (the image just covers the frame) to 800 %. The image always covers the frame and is never distorted while cropping. Press Enter, choose **Done**, double-click the image or click outside it to apply; press Esc or choose **Cancel** to leave the layout unchanged. Applying a crop is one undo step and adds a `size` when the object has none.
 
 **Reset crop** removes the `crop` field and grows the box around the whole image, so the image stays where it was on the slide. Locked images cannot be cropped or reset.
+
+## Vertical alignment
+
+`verticalAlign` places the content of a text box at the top, middle or bottom of its box, like the vertical anchor of a text box in a slide app. It pairs with the horizontal `textAlign` style.
+
+```json
+"summary": {
+  "position": { "x": 73, "y": 445 },
+  "size": { "width": 488, "height": 240 },
+  "verticalAlign": "bottom",
+  "style": { "fontSize": 30, "textAlign": "center" }
+}
+```
+
+- `top` is the default. It is accepted and dropped, so the file only contains `middle` or `bottom`; any other value is an error.
+- The box needs a height larger than its text, normally from `size`. Text that is taller than the box starts at the top, as with `top`, so it is never pushed above the box.
+- The editor offers it for `Text`, plugin components with editable text and placed Markdown blocks. The renderer applies it to any object, where it only has a visible effect on block content. Changing the slide size keeps it.
+
+### Rendering
+
+The renderer turns the field into the CSS property `align-content` (`center` for `middle`, `end` for `bottom`) on the element that carries the object ID, after the layout styles, so it wins over an `alignContent` style. Nothing else changes: the element has no wrapper, its children (text, `<strong>`, `<em>`, `<br />` and MDX expressions) keep flowing inline, and the element keeps its geometry and `view-transition-name`, so Magic Move works as before. Objects without the field render exactly as before.
+
+```html
+<div data-object-id="summary" data-mekurist-component="Text"
+  style="font-size:30px;text-align:center;position:absolute;…;align-content:end;view-transition-name:…">
+  Slides made from <strong>Markdown</strong>, components, and a little room to move.
+</div>
+```
+
+A flex or grid container would make each inline child its own item and break the text into pieces. `align-content` on a block container aligns the content as a whole and is supported by Chromium 123, Firefox 125 and Safari 17.4 or later; older browsers show the text at the top. The editor, thumbnails and the static presenter use the same markup.
+
+### Editing
+
+Select a text object and choose **Align to top**, **Align to middle** or **Align to bottom** next to the text alignment buttons in the Inspector. With several objects selected, the change applies to every selected text object and is one undo step. While a text is edited in place, the editing field covers the box and keeps the text at the same height: a rich-text field uses `align-content` as well, and a plain-text field (a `<textarea>`, which ignores `align-content`) puts the free space above the text as padding. When the edited text grows taller than the box, the field grows downwards.
 
 ## Groups
 

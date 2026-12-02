@@ -1,6 +1,6 @@
 # Standard components
 
-Mekurist registers these MDX components in every project. Each one takes a literal `id`, which links it to its entry in the slide's layout file (`slides/<id>.layout.json`). The MDX source holds content and props; the layout file holds `position`, `size`, `rotation`, `zIndex` and `style` overrides written by the editor, and `crop` for images.
+Mekurist registers these MDX components in every project. Each one takes a literal `id`, which links it to its entry in the slide's layout file (`slides/<id>.layout.json`). The MDX source holds content and props; the layout file holds `position`, `size`, `rotation`, `zIndex` and `style` overrides written by the editor, `crop` for images and `verticalAlign` for text ([Layout file](layout-file.md#vertical-alignment)).
 
 | Component | Purpose | Props |
 | --- | --- | --- |

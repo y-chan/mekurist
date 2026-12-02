@@ -23,6 +23,7 @@ import {
 
 export * from './line.js';
 export * from './crop.js';
+export * from './vertical-align.js';
 
 /** A React component exposed to MDX by a Mekurist plugin. */
 export interface ComponentDefinition<Props extends Record<string, unknown> = Record<string, unknown>> {
