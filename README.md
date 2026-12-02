@@ -11,12 +11,18 @@ Extend freely. Present anywhere.
 
 ## Quick start
 
-Use Node.js 22.23.4 or later and pnpm 12.
+Use Node.js 22.23.4 or later. Create a presentation project and open the editor:
 
 ```sh
+pnpm create mekurist my-presentation
+cd my-presentation
 pnpm install
 pnpm dev
 ```
+
+`pnpm build` writes only the presentation to `dist/`; the editor and its write API exist only on the development server. A project contains `presentation.mdx`, `mekurist.config.ts`, `public/` and a `vite.config.ts` that adds the `mekurist()` plugin from `mekurist/vite`.
+
+To work on Mekurist itself, run `pnpm install` and `pnpm dev` in this repository with pnpm 12. It opens the included sample deck.
 
 Open the localhost address printed by Vite. Select a text block or image, drag it on the canvas, and resize it with the selection handle. Layout changes are saved automatically after a short pause. Duplicate the slide to keep its object IDs while creating a new slide. Open **Present** and press the arrow keys to move between slides.
 

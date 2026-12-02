@@ -11,6 +11,7 @@ The initial architecture has three boundaries.
 | `packages/core` | Read and validate the project, persist layouts, duplicate source files, and provide the dev-only HTTP API. |
 | `packages/sdk` and `packages/renderer` | Register slide components and render Markdown or MDX and its layout as HTML. |
 | `src` | Provide the Vite plugin that serves the editor and builds the presenter, scale the same canvas to the viewport, and handle browser interactions. |
+| `packages/create-mekurist` | Create a project (`pnpm create mekurist`) from a template that depends on the `mekurist` package. |
 
 ## Technical decisions
 

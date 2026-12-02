@@ -18,5 +18,5 @@
     "jsx": "preserve"
   },
   "include": ["**/*"],
-  "exclude": ["dist", "lib", "node_modules", "test-results", "playwright-report"]
+  "exclude": ["dist", "lib", "packages/create-mekurist/template", "node_modules", "test-results", "playwright-report"]
 }

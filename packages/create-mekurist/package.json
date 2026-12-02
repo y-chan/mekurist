@@ -1,0 +1,16 @@
+{
+  "name": "create-mekurist",
+  "version": "0.0.1",
+  "description": "Create a Mekurist presentation project.",
+  "type": "module",
+  "bin": {
+    "create-mekurist": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "template"
+  ],
+  "engines": {
+    "node": ">=22.23.4"
+  }
+}
