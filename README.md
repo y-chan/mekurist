@@ -28,6 +28,8 @@ The Inspector changes the selected object's font, size, weight, bold, italic, un
 
 Shift-click or ⌘-click objects, drag a rectangle over empty canvas, or press ⌘A to select several objects. Dragging any of them, or pressing the arrow keys, moves the whole selection, and Inspector style changes and Delete apply to all of them. The Align buttons line up the selection's edges or centers, or align a single object to the slide; Distribute gives three or more objects equal gaps. Images keep their aspect ratio while resizing unless you hold Shift.
 
+Press ⌘G, or choose **Group** in the right-click menu or the Inspector, to group the selected objects; ⇧⌘G ungroups them. Clicking a member selects and moves the whole group; double-click or ⌥-click a member to select it alone, and double-click a text member again to edit it. ⌘L locks the selection and ⇧⌘L unlocks it. Clicks and drags on the canvas pass through a locked object and it cannot be moved, resized or deleted; select it from the object list, where it shows a lock, or right-click it to unlock it. Groups and locks are stored as `group` and `locked` in the slide's layout file and do not change the presentation; see [Layout file](docs/layout-file.md).
+
 With nothing selected, the Inspector shows the current slide's layout (title, section, two columns, image, blank), section name, background, which master elements it shows and whether it is skipped in the presentation, followed by the presentation's theme (preset, colors, fonts and base size) and master (header, footer, page number, author, affiliation, date and logo). Header, footer and page number are templates such as `{page} / {total}`. These settings are stored in `presentation.json` (or the `presentation.mdx` frontmatter and slide comments); see [Theme, master and layout](docs/theme-master-layout.md) for the format and the order in which styles apply.
 
 The Presentation section also sets the slide size: 16:9 (1920 × 1080), 4:3 (1440 × 1080), 16:10 (1920 × 1200) or a custom size. **Scale content** scales every positioned object, its pixel styles and the theme's base font size to fit the new size and centers them; **Keep positions** leaves the coordinates as they are. Content in document flow re-flows either way. See [Slide size](docs/slide-size.md) for the conversion rules.
@@ -42,7 +44,7 @@ Use `pnpm astro dev status`, `pnpm astro dev logs`, and `pnpm astro dev stop` to
 | --- | --- |
 | `presentation.mdx` | Preferred project format: frontmatter metadata and all slides in one file |
 | `presentation.json` and `slides/<id>.md` or `.mdx` | Existing split-file project format |
-| `slides/<id>.layout.json` | Optional geometry and styles keyed by object ID, used by either format |
+| `slides/<id>.layout.json` | Optional geometry, styles, groups and locks keyed by object ID, used by either format; see [Layout file](docs/layout-file.md) |
 | `public/assets/` | Assets copied into the static site |
 | `mekurist.config.ts` | Local renderer plugin registrations |
 
@@ -107,4 +109,4 @@ pnpm exec playwright install chromium
 pnpm test:e2e
 ```
 
-[Architecture and roadmap](docs/architecture.md) · [Theme, master and layout](docs/theme-master-layout.md) · [Slide size](docs/slide-size.md)
+[Architecture and roadmap](docs/architecture.md) · [Theme, master and layout](docs/theme-master-layout.md) · [Slide size](docs/slide-size.md) · [Layout file](docs/layout-file.md)

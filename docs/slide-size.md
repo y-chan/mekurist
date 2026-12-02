@@ -34,7 +34,7 @@ Everything is scaled uniformly by `s = min(newWidth / oldWidth, newHeight / oldH
 | Markdown block `position` | `x' = x·s`, `y' = y·s`: an offset from the block's place in document flow, so it is scaled but not centered |
 | `size` | `width·s`, `height·s` |
 | `style` lengths | Scaled; see below |
-| `rotation`, `zIndex` | Unchanged |
+| `rotation`, `zIndex`, `group`, `locked` | Unchanged |
 | Theme `fontSize` | `fontSize·s`, kept within 8–200. When the theme does not set it, the preset's size (28 px for every built-in preset) is scaled and written to the theme. Flow text follows this size, so it keeps its proportion. |
 
 Markdown blocks are the layout entries with `md-block-` IDs, which the editor creates when a top-level Markdown block is first moved. All other entries are treated as free objects.
