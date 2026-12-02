@@ -24,6 +24,8 @@ Use **Add slide** in the Slides panel to insert a slide after the selected slide
 
 Use the toolbar at the left of the canvas, or press T, R, O or I, to add a text box, rectangle, ellipse or image to the current slide. The editor appends a standard component such as `<Text id="text">Text</Text>` to the slide source and writes its position and size to the layout file. Images are copied into `public/assets/images/`; you can also drop or paste an image onto the canvas. Copy, cut, paste and duplicate objects with the usual shortcuts or the right-click menu, and press Delete to remove the selected object and its layout entry. A pasted object keeps its ID when the target slide does not use it yet, so it can take part in Magic Move. Adding an object to a `.md` slide converts the file to `.mdx` first, unless the Markdown contains raw HTML or would read differently as MDX.
 
+The Inspector changes the selected object's font, size, weight, bold, italic, underline, strikethrough, alignment, color, line height and letter spacing, as well as its fill, border, corner radius, opacity, shadow and stacking order. These settings apply to the whole object and are stored as `style` and `zIndex` overrides in the slide's layout file; the source text stays unchanged. ⌘B, ⌘I and ⌘U toggle bold, italic and underline on a selected object.
+
 Use `pnpm astro dev status`, `pnpm astro dev logs`, and `pnpm astro dev stop` to manage the background editor.
 
 ## Edit the source

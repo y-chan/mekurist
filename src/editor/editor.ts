@@ -399,6 +399,7 @@ async function renderActiveSlide() {
 		}
 		viewport.style.width = `${project.width}px`;
 		viewport.style.height = `${project.height}px`;
+		captureBaseStyles(liveCanvas, slide.layout);
 		applyLayoutToCanvas();
 		attachCanvasInteractions(liveCanvas);
 		stageEmpty.hidden = true;
@@ -624,6 +625,28 @@ function objectLayout(objectId = selectedObjectId): LayoutObject {
 	return layout.objects[objectId] || (layout.objects[objectId] = {});
 }
 
+function cssName(property: string) {
+	return property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+}
+
+/**
+ * Remember each object's inline style without the layout values the renderer
+ * merged into it, so the editor can also remove a layout property later.
+ */
+function captureBaseStyles(canvas: HTMLElement, layout: Layout) {
+	const probe = document.createElement('div');
+	for (const element of canvas.querySelectorAll<HTMLElement>('[data-object-id]')) {
+		const spec = layout.objects[element.dataset.objectId ?? ''];
+		probe.style.cssText = element.style.cssText;
+		if (spec?.position) ['position', 'left', 'top'].forEach((name) => probe.style.removeProperty(name));
+		if (spec?.size) ['width', 'height'].forEach((name) => probe.style.removeProperty(name));
+		if (spec?.rotation !== undefined) probe.style.removeProperty('transform');
+		if (spec?.zIndex !== undefined) probe.style.removeProperty('z-index');
+		for (const property of Object.keys(spec?.style ?? {})) probe.style.removeProperty(cssName(property));
+		element.dataset.baseStyle = probe.style.cssText;
+	}
+}
+
 function applyLayoutToCanvas() {
 	const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
 	const layout = currentLayout();
@@ -631,6 +654,7 @@ function applyLayoutToCanvas() {
 	for (const element of canvas.querySelectorAll<HTMLElement>('[data-object-id]')) {
 		const id = element.dataset.objectId;
 		if (!id) continue;
+		if (element.dataset.baseStyle !== undefined) element.style.cssText = element.dataset.baseStyle;
 		const spec = layout.objects[id];
 		if (!spec) continue;
 		if (spec.position) {
@@ -1009,8 +1033,222 @@ function updateSelectionInspector() {
 	setInputValue('#size-width', spec.size?.width ?? Math.round(box.width));
 	setInputValue('#size-height', spec.size?.height ?? Math.round(box.height));
 	setInputValue('#rotation', spec.rotation ?? (parseFloat(selected.style.rotate) || 0));
+	updateStyleInspector();
 	updateSelectionOverlay();
 	syncObjectListSelection();
+}
+
+const textStyleFields = $('#text-style-fields');
+const appearanceFields = $('#appearance-fields');
+const fontFamilySelect = $<HTMLSelectElement>('#style-font-family');
+const fontWeightSelect = $<HTMLSelectElement>('#style-font-weight');
+const SHADOW = '0 12px 32px rgba(15, 23, 42, 0.22)';
+
+function movableElement() {
+	return selectedElement()?.closest<HTMLElement>('[data-object-id]') ?? null;
+}
+
+function colorToHex(value: string): string | undefined {
+	const trimmed = value.trim();
+	if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase();
+	if (/^#[0-9a-f]{3}$/i.test(trimmed)) return `#${[...trimmed.slice(1)].map((digit) => digit + digit).join('')}`.toLowerCase();
+	const match = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+%?))?\s*\)$/i.exec(trimmed);
+	if (!match) return undefined;
+	const alpha = match[4] === undefined ? 1 : match[4].endsWith('%') ? parseFloat(match[4]) / 100 : Number(match[4]);
+	if (alpha === 0) return undefined;
+	return `#${match.slice(1, 4).map((part) => Number(part).toString(16).padStart(2, '0')).join('')}`;
+}
+
+function setFieldValue(id: string, value: string | number | undefined) {
+	const input = $<HTMLInputElement>(`#${id}`);
+	if (document.activeElement === input) return;
+	input.value = value === undefined || (typeof value === 'number' && !Number.isFinite(value)) ? '' : String(value);
+}
+
+function setPressed(element: Element, pressed: boolean) {
+	element.setAttribute('aria-pressed', String(pressed));
+}
+
+function styleValue(style: LayoutObject['style'], property: string) {
+	return style && Object.hasOwn(style, property) ? style[property] : undefined;
+}
+
+/** Change layout style overrides on the selected object; `undefined` removes one. */
+function setObjectStyle(changes: Record<string, string | number | undefined>) {
+	const id = selectedMovableId();
+	const layout = currentLayout();
+	if (!id || !layout || textEdit || currentState()?.conflict) return;
+	const spec = layout.objects[id] ?? {};
+	const style = { ...(spec.style ?? {}) };
+	for (const [property, value] of Object.entries(changes)) {
+		if (value === undefined || value === '') delete style[property];
+		else style[property] = value;
+	}
+	if (Object.keys(style).length) spec.style = style;
+	else delete spec.style;
+	if (Object.keys(spec).length) layout.objects[id] = spec;
+	else delete layout.objects[id];
+	markLayoutChanged();
+}
+
+function updateStyleInspector() {
+	const element = movableElement();
+	const id = element?.dataset.objectId;
+	textStyleFields.hidden = appearanceFields.hidden = !element || !id;
+	if (!element || !id) return;
+	const style = currentLayout()?.objects[id]?.style;
+	const computed = getComputedStyle(element);
+	const isMedia = element.matches('img, video, audio, [data-mekurist-component="Shape"]');
+	textStyleFields.hidden = isMedia;
+	for (const control of [...textStyleFields.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input, select, button'),
+		...appearanceFields.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button')]) {
+		control.disabled = Boolean(textEdit || currentState()?.conflict);
+	}
+
+	const family = styleValue(style, 'fontFamily');
+	let custom = fontFamilySelect.querySelector<HTMLOptionElement>('option[data-custom]');
+	if (family !== undefined && ![...fontFamilySelect.options].some((option) => !option.dataset.custom && option.value === String(family))) {
+		if (!custom) {
+			custom = document.createElement('option');
+			custom.dataset.custom = 'true';
+			fontFamilySelect.append(custom);
+		}
+		custom.value = String(family);
+		custom.textContent = String(family).split(',')[0].replace(/['"]/g, '');
+	} else custom?.remove();
+	fontFamilySelect.value = family === undefined ? '' : String(family);
+	const fontSize = parseFloat(computed.fontSize);
+	setFieldValue('style-font-size', styleValue(style, 'fontSize') ?? Math.round(fontSize));
+	const weight = styleValue(style, 'fontWeight');
+	fontWeightSelect.value = weight !== undefined && [...fontWeightSelect.options].some((option) => option.value === String(weight)) ? String(weight) : '';
+	setPressed($('#style-bold'), Number(weight ?? computed.fontWeight) >= 600);
+	setPressed($('#style-italic'), String(styleValue(style, 'fontStyle') ?? computed.fontStyle) === 'italic');
+	const decoration = String(styleValue(style, 'textDecoration') ?? computed.textDecorationLine);
+	setPressed($('#style-underline'), decoration.includes('underline'));
+	setPressed($('#style-strike'), decoration.includes('line-through'));
+	const align = String(styleValue(style, 'textAlign') ?? computed.textAlign).replace('start', 'left').replace('end', 'right');
+	for (const button of textStyleFields.querySelectorAll<HTMLElement>('[data-align]')) setPressed(button, button.dataset.align === align);
+	const color = colorToHex(String(styleValue(style, 'color') ?? computed.color)) ?? '#000000';
+	setFieldValue('style-color', color);
+	$('#style-color-value').textContent = color;
+	const lineHeight = styleValue(style, 'lineHeight') ?? (computed.lineHeight === 'normal' ? 1.2 : parseFloat(computed.lineHeight) / fontSize);
+	setFieldValue('style-line-height', Math.round(Number(lineHeight) * 100) / 100);
+	const spacing = styleValue(style, 'letterSpacing');
+	const spacingEm = typeof spacing === 'string' && spacing.endsWith('em') ? parseFloat(spacing)
+		: computed.letterSpacing === 'normal' ? 0 : parseFloat(computed.letterSpacing) / fontSize;
+	setFieldValue('style-letter-spacing', Math.round(spacingEm * 1000) / 1000);
+
+	const fill = colorToHex(String(styleValue(style, 'background') ?? computed.backgroundColor));
+	setFieldValue('style-fill', fill ?? '#ffffff');
+	$('#style-fill-value').textContent = fill ?? 'None';
+	const hasBorder = computed.borderTopStyle !== 'none' && parseFloat(computed.borderTopWidth) > 0;
+	const borderColor = hasBorder ? colorToHex(String(styleValue(style, 'borderColor') ?? computed.borderTopColor)) : undefined;
+	setFieldValue('style-border-color', borderColor ?? '#000000');
+	$('#style-border-color-value').textContent = borderColor ?? 'None';
+	setFieldValue('style-border-width', hasBorder ? Math.round(parseFloat(computed.borderTopWidth)) : 0);
+	setFieldValue('style-radius', Math.round(parseFloat(String(styleValue(style, 'borderRadius') ?? computed.borderTopLeftRadius)) || 0));
+	setFieldValue('style-opacity', Math.round(Number(styleValue(style, 'opacity') ?? computed.opacity) * 100));
+	setPressed($('#style-shadow'), Boolean(styleValue(style, 'boxShadow')));
+}
+
+function toggleBold() {
+	const element = movableElement();
+	if (!element) return;
+	if (Number(getComputedStyle(element).fontWeight) < 600) {
+		setObjectStyle({ fontWeight: 700 });
+		return;
+	}
+	setObjectStyle({ fontWeight: undefined });
+	if (Number(getComputedStyle(element).fontWeight) >= 600) setObjectStyle({ fontWeight: 400 });
+}
+
+function toggleItalic() {
+	const element = movableElement();
+	if (!element) return;
+	if (getComputedStyle(element).fontStyle !== 'italic') {
+		setObjectStyle({ fontStyle: 'italic' });
+		return;
+	}
+	setObjectStyle({ fontStyle: undefined });
+	if (getComputedStyle(element).fontStyle === 'italic') setObjectStyle({ fontStyle: 'normal' });
+}
+
+function toggleDecoration(line: 'underline' | 'line-through') {
+	const element = movableElement();
+	if (!element) return;
+	const lines = new Set(getComputedStyle(element).textDecorationLine.split(/\s+/).filter((value) => value && value !== 'none'));
+	if (lines.has(line)) lines.delete(line);
+	else lines.add(line);
+	setObjectStyle({ textDecoration: lines.size ? [...lines].join(' ') : 'none' });
+}
+
+function ensureBorder(changes: Record<string, string | number | undefined>) {
+	const element = movableElement();
+	if (!element) return changes;
+	const computed = getComputedStyle(element);
+	const hasBorder = computed.borderTopStyle !== 'none' && parseFloat(computed.borderTopWidth) > 0;
+	return hasBorder ? changes : { borderStyle: 'solid', borderWidth: 2, ...changes };
+}
+
+function arrangeSelected(order: 'front' | 'forward' | 'backward' | 'back') {
+	const id = selectedMovableId();
+	const element = movableElement();
+	const canvas = element?.closest<HTMLElement>('.slide-canvas');
+	if (!id || !element || !canvas) return;
+	const zIndex = (target: HTMLElement) => {
+		const spec = currentLayout()?.objects[target.dataset.objectId ?? '']?.zIndex;
+		return spec ?? (Number.parseInt(getComputedStyle(target).zIndex, 10) || 0);
+	};
+	const others = [...canvas.querySelectorAll<HTMLElement>('[data-object-id]')]
+		.filter((peer) => peer !== element && !peer.contains(element) && !element.contains(peer)).map(zIndex);
+	const current = zIndex(element);
+	const next = order === 'front' ? Math.max(current, ...others.map((value) => value + 1))
+		: order === 'back' ? Math.min(current, ...others.map((value) => value - 1))
+		: current + (order === 'forward' ? 1 : -1);
+	const spec = objectLayout(id);
+	spec.zIndex = next;
+	markLayoutChanged();
+}
+
+function bindStyleControls() {
+	fontFamilySelect.addEventListener('change', () => setObjectStyle({ fontFamily: fontFamilySelect.value || undefined }));
+	fontWeightSelect.addEventListener('change', () => setObjectStyle({ fontWeight: fontWeightSelect.value ? Number(fontWeightSelect.value) : undefined }));
+	const numeric = (id: string, apply: (value: number) => Record<string, string | number | undefined>) => {
+		$<HTMLInputElement>(`#${id}`).addEventListener('input', (event) => {
+			const value = (event.target as HTMLInputElement).valueAsNumber;
+			if (Number.isFinite(value)) setObjectStyle(apply(value));
+		});
+	};
+	numeric('style-font-size', (value) => ({ fontSize: Math.max(1, value) }));
+	numeric('style-line-height', (value) => ({ lineHeight: Math.max(0.5, value) }));
+	numeric('style-letter-spacing', (value) => ({ letterSpacing: `${value}em` }));
+	numeric('style-border-width', (value) => ensureBorder({ borderWidth: Math.max(0, value), borderStyle: value > 0 ? 'solid' : 'none' }));
+	numeric('style-radius', (value) => ({ borderRadius: Math.max(0, value) }));
+	numeric('style-opacity', (value) => ({ opacity: Math.min(1, Math.max(0, value / 100)) }));
+	$<HTMLInputElement>('#style-color').addEventListener('input', (event) => setObjectStyle({ color: (event.target as HTMLInputElement).value }));
+	$<HTMLInputElement>('#style-fill').addEventListener('input', (event) => setObjectStyle({ background: (event.target as HTMLInputElement).value }));
+	$<HTMLInputElement>('#style-border-color').addEventListener('input', (event) => setObjectStyle(ensureBorder({ borderColor: (event.target as HTMLInputElement).value })));
+	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-clear]')) {
+		button.addEventListener('click', (event) => {
+			event.preventDefault();
+			if (button.dataset.clear === 'background') setObjectStyle({ background: 'transparent' });
+			else setObjectStyle({ borderColor: undefined, borderWidth: undefined, borderStyle: 'none' });
+		});
+	}
+	$('#style-bold').addEventListener('click', toggleBold);
+	$('#style-italic').addEventListener('click', toggleItalic);
+	$('#style-underline').addEventListener('click', () => toggleDecoration('underline'));
+	$('#style-strike').addEventListener('click', () => toggleDecoration('line-through'));
+	for (const button of textStyleFields.querySelectorAll<HTMLButtonElement>('[data-align]')) {
+		button.addEventListener('click', () => setObjectStyle({ textAlign: button.dataset.align }));
+	}
+	$('#style-shadow').addEventListener('click', () => {
+		const style = currentLayout()?.objects[selectedMovableId() ?? '']?.style;
+		setObjectStyle({ boxShadow: styleValue(style, 'boxShadow') ? undefined : SHADOW });
+	});
+	for (const button of appearanceFields.querySelectorAll<HTMLButtonElement>('[data-order]')) {
+		button.addEventListener('click', () => arrangeSelected(button.dataset.order as 'front'));
+	}
 }
 
 function updateTextEditHint(selected = selectedElement()) {
@@ -1859,6 +2097,7 @@ $('#theme-toggle').addEventListener('click', () => {
 	document.documentElement.dataset.editorTheme = nextTheme;
 	localStorage.setItem('mekurist-editor-theme', nextTheme);
 });
+bindStyleControls();
 slideTransitionSelect.addEventListener('change', () => void saveSlideTransition(slideTransitionSelect.value as Transition));
 ['position-x', 'position-y', 'size-width', 'size-height', 'rotation'].forEach((id) => {
 	$(`#${id}`).addEventListener('input', updateObjectFromInput);
@@ -1936,6 +2175,13 @@ window.addEventListener('keydown', (event) => {
 		if (key === 'x' && selectedMovableId() && !textSelected) {
 			event.preventDefault();
 			void cutSelectedObject();
+			return;
+		}
+		if ((key === 'b' || key === 'i' || key === 'u') && selectedMovableId() && !movableElement()?.matches('img, [data-mekurist-component="Shape"]')) {
+			event.preventDefault();
+			if (key === 'b') toggleBold();
+			else if (key === 'i') toggleItalic();
+			else toggleDecoration('underline');
 			return;
 		}
 		if (key === 'v' && objectClipboard) {
