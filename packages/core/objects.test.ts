@@ -14,6 +14,7 @@ import {
   restoreSlideContent,
   RevisionConflictError,
   saveImageAsset,
+  saveObjectAttribute,
 } from './project.js';
 
 describe('object source edits', () => {
@@ -86,6 +87,45 @@ describe('object and slide operations', () => {
     expect(shape.objectId).toBe('shape');
     expect(await readFile(path.join(root, 'slides/intro.mdx'), 'utf8')).toContain('<Shape id="shape" shape="ellipse" />');
     await expect(insertSlideObject(root, { id: 'intro', revision: 'stale', kind: 'text' })).rejects.toBeInstanceOf(RevisionConflictError);
+  });
+
+  it('inserts lines and arrows with their layout geometry and stroke styles', async () => {
+    const layout = { position: { x: 400, y: 348 }, size: { width: 480, height: 24 }, style: { color: '#36597d', '--line-width': 4 } };
+    const line = await insertSlideObject(root, { id: 'end', revision: await revision('end'), kind: 'line', layout });
+    const arrow = await insertSlideObject(root, { id: 'end', revision: await revision('end'), kind: 'arrow', layout });
+    const second = await insertSlideObject(root, { id: 'end', revision: await revision('end'), kind: 'arrow' });
+    expect([line.objectId, arrow.objectId, second.objectId]).toEqual(['line', 'arrow', 'arrow-2']);
+    expect(await readFile(path.join(root, 'slides/end.mdx'), 'utf8'))
+      .toBe('# End\n\n<Line id="line" />\n\n<Arrow id="arrow" />\n\n<Arrow id="arrow-2" />\n');
+    expect(second.project.slides[2].layout.objects).toEqual({ line: layout, arrow: layout, 'arrow-2': {} });
+    await expect(insertSlideObject(root, { id: 'end', revision: await revision('end'), kind: 'polygon' as never })).rejects.toThrow(/Unsupported/);
+  });
+
+  it('changes a literal component prop without touching the rest of the source', async () => {
+    await writeFile(path.join(root, 'slides/end.mdx'), '# End\n\n{/* note */}\n<Arrow id="arrow" />\n');
+    let project = await saveObjectAttribute(root, { id: 'end', revision: await revision('end'), objectId: 'arrow', name: 'head', value: 'both' });
+    expect(project.slides[2].source).toBe('# End\n\n{/* note */}\n<Arrow id="arrow" head="both" />\n');
+    project = await saveObjectAttribute(root, { id: 'end', revision: await revision('end'), objectId: 'arrow', name: 'head', value: null });
+    expect(await readFile(path.join(root, 'slides/end.mdx'), 'utf8')).toBe('# End\n\n{/* note */}\n<Arrow id="arrow" />\n');
+    await expect(saveObjectAttribute(root, { id: 'end', revision: 'stale', objectId: 'arrow', name: 'head', value: 'end' }))
+      .rejects.toBeInstanceOf(RevisionConflictError);
+    await expect(saveObjectAttribute(root, { id: 'notes', revision: await revision('notes'), objectId: 'x', name: 'head', value: 'end' }))
+      .rejects.toThrow(/MDX/);
+    await writeFile(path.join(root, 'slides/end.mdx'), '<Arrow id="arrow" head={choice} />\n');
+    await expect(saveObjectAttribute(root, { id: 'end', revision: await revision('end'), objectId: 'arrow', name: 'head', value: 'end' }))
+      .rejects.toThrow(/expression/);
+    expect(project.slides[2].layout.objects).toEqual({});
+  });
+
+  it('changes a component prop inside a single-file presentation', async () => {
+    await rm(path.join(root, 'presentation.json'));
+    await writeFile(path.join(root, 'presentation.mdx'), '---\ntitle: One file\n---\n\n# First\n\n<Line id="line" />\n\n# Second\n\nTwo\n');
+    const project = await saveObjectAttribute(root, {
+      id: 'first', revision: (await readProject(root)).slides[0].revision, objectId: 'line', name: 'head', value: 'start',
+    });
+    expect(project.slides[0].source).toContain('<Line id="line" head="start" />');
+    const file = await readFile(path.join(root, 'presentation.mdx'), 'utf8');
+    expect(file).toContain('{/* mekurist:slide id="first" */}\n\n# First\n\n<Line id="line" head="start" />\n\n# Second\n\nTwo\n');
   });
 
   it('converts a Markdown slide to MDX when an object is added', async () => {

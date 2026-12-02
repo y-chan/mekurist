@@ -120,6 +120,9 @@ describe('canvas conversion', () => {
     expect(scaleStyleValue('lineHeight', '40px', 0.5)).toBe('20px');
     expect(scaleStyleValue('letterSpacing', 2, 1 / 3)).toBe(0.67);
     expect(scaleStyleValue('fontSize', 20, 1)).toBe(20);
+    expect(scaleStyleValue('--line-width', 4, 0.75)).toBe(3);
+    expect(scaleStyleValue('--line-width', '6px', 0.5)).toBe('3px');
+    expect(scaleStyleValue('--line-style', 'dashed', 0.5)).toBe('dashed');
   });
 
   it('keeps layouts as they are with the keep policy', () => {

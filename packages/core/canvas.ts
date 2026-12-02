@@ -57,6 +57,8 @@ export const SCALED_STYLE_PROPERTIES: ReadonlySet<string> = new Set([
   'boxShadow', 'textShadow',
   'minWidth', 'maxWidth', 'minHeight', 'maxHeight',
   'textDecorationThickness', 'textUnderlineOffset', 'strokeWidth',
+  // Stroke width of the standard Line and Arrow components.
+  '--line-width',
 ]);
 
 /** `lineHeight` is unitless as a number, but a px string is a length. */
