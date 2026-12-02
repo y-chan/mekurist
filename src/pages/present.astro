@@ -8,8 +8,12 @@ import '../presenter/presenter.css';
 
 const project = await readProject();
 const base = import.meta.env.BASE_URL;
+// Skipped slides stay in the project but are left out of the presentation entirely,
+// so their content never reaches the published HTML. The whole project is still passed
+// to the renderer so `{section}` inheritance sees skipped slides.
+const presentedSlides = project.slides.filter((slide) => !slide.skip);
 const renderedSlides = await Promise.all(
-	project.slides.map((slide) => renderProjectSlide(project, slide, base)),
+	presentedSlides.map((slide) => renderProjectSlide(project, slide, base)),
 );
 ---
 
@@ -31,7 +35,7 @@ const renderedSlides = await Promise.all(
 			aria-label={`${project.title} presentation`}
 		>
 			<div class="presenter-viewport" aria-live="off">
-				{project.slides.map((slide, index) => (
+				{presentedSlides.map((slide, index) => (
 					<section
 						class:list={['presenter-slide', index === 0 && 'is-active']}
 						data-slide-id={slide.id}
@@ -49,7 +53,7 @@ const renderedSlides = await Promise.all(
 					<button type="button" data-action="previous" aria-label="Previous slide" title="Previous slide (←)" disabled>
 						<span aria-hidden="true">←</span>
 					</button>
-					<output data-slide-counter aria-live="polite">1 / {project.slides.length}</output>
+					<output data-slide-counter aria-live="polite">{presentedSlides.length ? 1 : 0} / {presentedSlides.length}</output>
 					<button type="button" data-action="next" aria-label="Next slide" title="Next slide (→)">
 						<span aria-hidden="true">→</span>
 					</button>

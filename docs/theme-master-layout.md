@@ -8,7 +8,7 @@ A presentation's look has three layers. All of them live in text files, so the G
 | Master | Header, footer, page number and logo shared by every slide | `master` in `presentation.json`, or in the `presentation.mdx` frontmatter |
 | Layout | The arrangement of one slide: title page, section divider, two columns… | `layout` on the slide's manifest entry, or on its `mekurist:slide` comment |
 
-A slide can also set its own `section`, `background`, and show or hide individual master elements.
+A slide can also set its own `section`, `background`, show or hide individual master elements, and be skipped in the presentation.
 
 ## Style precedence
 
@@ -71,8 +71,8 @@ Colors and font lists must not contain `;`, `{`, `}`, `<`, `>`, `"`, `/*` or `*/
 | `{slide}` | Slide title |
 | `{author}`, `{affiliation}`, `{date}` | The master fields of the same name |
 | `{section}` | The `section` of this slide or the nearest earlier slide that has one |
-| `{page}` | The slide's position, starting at 1 |
-| `{total}` | Number of slides |
+| `{page}` | The slide's position among the presented slides, starting at 1. Empty on a skipped slide |
+| `{total}` | Number of presented slides (skipped slides are not counted) |
 
 Unknown placeholders are left as written. Text fields are at most 300 characters and cannot contain line breaks. `logo` is a project asset path under `public/`, such as `assets/images/logo.svg`.
 
@@ -98,6 +98,7 @@ A layout name is lowercase letters, digits and hyphens. An unknown name keeps th
 | `background` | CSS color that replaces the theme background on this slide |
 | `hide` | Master elements to hide on this slide: `header`, `footer`, `pageNumber`, `logo` |
 | `show` | Master elements to show even when the layout hides them |
+| `skip` | `true` leaves the slide out of the presentation; absent (or `false`) presents it |
 
 In `presentation.json` these are fields of the slide entry:
 
@@ -113,7 +114,17 @@ In `presentation.mdx` they are attributes of the slide comment. Lists are comma 
 # Introduction
 ```
 
-Attribute values cannot contain `"`, `*/` or line breaks. The editor writes the attributes in the order `id`, `transition`, `layout`, `section`, `background`, `hide`, `show`.
+Attribute values cannot contain `"`, `*/` or line breaks. The editor writes the attributes in the order `id`, `transition`, `layout`, `section`, `background`, `hide`, `show`, `skip`. A skipped slide has `skip="true"`; `skip="false"` reads the same as no attribute, and the editor removes the attribute when a slide is presented again.
+
+### Skipped slides
+
+A skipped slide stays in the project and in the editor, which shows its canvas as usual and dims its thumbnail with a *Skipped* marker. It is not part of the presentation:
+
+- The static build does not render it at all, so its content is not in the published HTML. A `/present/#<id>` link to it opens the first slide, and the editor's **Present** starts at the next presented slide.
+- Keyboard and button navigation, Home and End, and the slide counter work on the presented slides only. A transition between two presented slides uses the `transition` of the later one, as for neighbors.
+- `{page}` and `{total}` count presented slides only. A skipped slide shown in the editor has no page number; its header, footer and logo are drawn as usual.
+- A `section` set on a skipped slide still starts a section: later slides inherit it in `{section}`, so skipping a section divider does not change the headers after it.
+- A duplicate of a skipped slide is also skipped, like every other slide setting.
 
 ## Rendered HTML
 
@@ -139,7 +150,7 @@ The renderer adds the theme variables to the canvas style and the layout name to
 
 | Request | Body | Result |
 | --- | --- | --- |
-| `PUT /api/slide-settings` | `{ id, revision, settings: { transition?, layout?, section?, background?, hide?, show? } }` | The project. A key set to `null` removes the setting; a missing key keeps it. `hide` and `show` are arrays. |
+| `PUT /api/slide-settings` | `{ id, revision, settings: { transition?, layout?, section?, background?, hide?, show?, skip? } }` | The project. A key set to `null` removes the setting; a missing key keeps it. `hide` and `show` are arrays. `skip` is a boolean; `false` removes it like `null`. |
 | `PUT /api/presentation` | `{ settingsRevision, theme?, master? }` | The project. A given `theme` or `master` replaces the whole object; `null` removes it. |
 
-`GET /api/project` returns `theme`, `master` and `settingsRevision` for the project, and `slideLayout`, `section`, `background`, `hide` and `show` for each slide. A slide's `revision` covers its settings; `settingsRevision` covers the project title, canvas size, theme and master. A request with an outdated revision fails with status 409.
+`GET /api/project` returns `theme`, `master` and `settingsRevision` for the project, and `slideLayout`, `section`, `background`, `hide`, `show` and `skip` (only when `true`) for each slide. All slides are listed, skipped or not. Restoring a deleted slide (`POST /api/slides` with `{ restore: { index, slide } }`) accepts the same fields, including `skip`. A slide's `revision` covers its settings; `settingsRevision` covers the project title, canvas size, theme and master. A request with an outdated revision fails with status 409.

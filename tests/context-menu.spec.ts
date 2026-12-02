@@ -17,7 +17,7 @@ test('replaces the browser context menu with editor actions', async ({ page, wor
   await expect(page.locator('#object-id')).toHaveText('headline');
   await expect(menu.getByRole('menuitem')).toHaveText([
     'Edit textEnter', /^Cut/, /^Copy/, /^Paste/, 'Duplicate', /^Delete/, 'Add slide', /^Duplicate slide/,
-    /^Move up/, /^Move down/, 'Delete slide', 'Present from this slide',
+    /^Move up/, /^Move down/, 'Delete slide', 'Skip slide', 'Present from this slide',
   ]);
 
   // Arrow keys stay inside the menu instead of switching slides.

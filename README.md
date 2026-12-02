@@ -28,7 +28,7 @@ The Inspector changes the selected object's font, size, weight, bold, italic, un
 
 Shift-click or ⌘-click objects, drag a rectangle over empty canvas, or press ⌘A to select several objects. Dragging any of them, or pressing the arrow keys, moves the whole selection, and Inspector style changes and Delete apply to all of them. The Align buttons line up the selection's edges or centers, or align a single object to the slide; Distribute gives three or more objects equal gaps. Images keep their aspect ratio while resizing unless you hold Shift.
 
-With nothing selected, the Inspector shows the current slide's layout (title, section, two columns, image, blank), section name, background and which master elements it shows, followed by the presentation's theme (preset, colors, fonts and base size) and master (header, footer, page number, author, affiliation, date and logo). Header, footer and page number are templates such as `{page} / {total}`. These settings are stored in `presentation.json` (or the `presentation.mdx` frontmatter and slide comments); see [Theme, master and layout](docs/theme-master-layout.md) for the format and the order in which styles apply.
+With nothing selected, the Inspector shows the current slide's layout (title, section, two columns, image, blank), section name, background, which master elements it shows and whether it is skipped in the presentation, followed by the presentation's theme (preset, colors, fonts and base size) and master (header, footer, page number, author, affiliation, date and logo). Header, footer and page number are templates such as `{page} / {total}`. These settings are stored in `presentation.json` (or the `presentation.mdx` frontmatter and slide comments); see [Theme, master and layout](docs/theme-master-layout.md) for the format and the order in which styles apply.
 
 Undo and redo with ⌘Z and ⇧⌘Z (Ctrl+Z and Ctrl+Y elsewhere) or the toolbar buttons. Moves, resizes and bursts of Inspector changes each count as one step, as do added, pasted and deleted objects and saved text edits. Undo returns to the slide where the step happened and restores the source and layout files. When a slide changes on disk outside the editor, its undo steps are discarded so they cannot overwrite the external edit.
 
@@ -64,7 +64,7 @@ Use Markdown or registered MDX components here.
 
 The editor derives slide IDs from heading text and writes an invisible MDX comment with the ID when it first saves slide text or layout. That keeps layout sidecars and slide links attached if the heading is renamed. Before that first save, renaming an H1 changes its derived ID; duplicate titles get numbered IDs. The same comment can set a transition, for example `{/* mekurist:slide id="second-slide" transition="fade" */}` immediately before a heading. Shared ESM imports before the first slide are not supported; register reusable components in `mekurist.config.ts`.
 
-In the Slides panel, drag a thumbnail to reorder slides, or use **Move up** and **Move down** in its right-click menu or ⌥↑ and ⌥↓. Press Delete on a selected thumbnail, or choose **Delete slide**, to remove the slide with its source and layout files. Adding, duplicating, moving and deleting slides can be undone.
+In the Slides panel, drag a thumbnail to reorder slides, or use **Move up** and **Move down** in its right-click menu or ⌥↑ and ⌥↓. Press Delete on a selected thumbnail, or choose **Delete slide**, to remove the slide with its source and layout files. Choose **Skip slide** in the right-click menu, or **Skip slide** under Visibility in the slide Inspector, to leave a slide out of the presentation while keeping it in the project: its thumbnail is dimmed and marked *Skipped*, the static presenter does not include it, and page numbers count only the presented slides. Adding, duplicating, moving, deleting and skipping slides can be undone.
 
 In the split-file format, add a file and append its ID and title to the manifest to add a slide. Reorder the manifest entries to change slide order. Each slide has a distinct ID. Reuse an object ID across slides to match it during Magic Move and keep it unique within each slide.
 
@@ -91,7 +91,7 @@ pnpm build
 pnpm preview
 ```
 
-The `dist/` directory can be served by a plain web server. Open `/present/#introduction` to start on a specific slide. For deployment under a subpath, build with `MEKURIST_BASE=/my-presentation pnpm build`.
+The `dist/` directory can be served by a plain web server. Open `/present/#introduction` to start on a specific slide. Skipped slides are not part of the build; a link to one opens the first slide. For deployment under a subpath, build with `MEKURIST_BASE=/my-presentation pnpm build`.
 
 MDX and registered plugins execute code during rendering. Open and build projects from sources you trust. The editing server binds to loopback by default and the static site omits the editing API. Any network-facing editor deployment requires an access-control layer.
 

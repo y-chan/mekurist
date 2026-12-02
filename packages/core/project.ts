@@ -64,6 +64,8 @@ export interface SlideSettings {
   background?: string;
   hide?: MasterElement[];
   show?: MasterElement[];
+  /** Leave the slide out of the presentation; it stays in the project and the editor. */
+  skip?: boolean;
 }
 
 /** A change to slide settings: `null` removes a setting, a missing key keeps it. */
@@ -94,6 +96,8 @@ export interface Slide {
   background?: string;
   hide?: MasterElement[];
   show?: MasterElement[];
+  /** Skipped slides are not part of the presentation. */
+  skip?: true;
   /** Source format inferred from slides/<id>.md or slides/<id>.mdx. */
   format?: 'md' | 'mdx';
   /** True when ordinary Markdown blocks in an MDX slide are editable on the canvas. */
@@ -123,6 +127,7 @@ interface ManifestSlide {
   background?: string;
   hide?: MasterElement[];
   show?: MasterElement[];
+  skip?: boolean;
   [key: string]: unknown;
 }
 
@@ -181,7 +186,7 @@ export class RevisionConflictError extends ProjectStoreError {
 }
 
 const SAFE_SLIDE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-const SLIDE_SETTING_KEYS = ['transition', 'layout', 'section', 'background', 'hide', 'show'] as const;
+const SLIDE_SETTING_KEYS = ['transition', 'layout', 'section', 'background', 'hide', 'show', 'skip'] as const;
 const MASTER_ELEMENTS: readonly MasterElement[] = ['header', 'footer', 'pageNumber', 'logo'];
 const THEME_PRESETS = ['default', 'dark', 'paper'];
 const THEME_CSS_KEYS = ['background', 'foreground', 'accent', 'muted', 'fontFamily', 'headingFontFamily'] as const;
@@ -276,8 +281,8 @@ export async function saveSlideTransition(
 }
 
 /**
- * Change a slide's transition, layout, section, background and master visibility.
- * A key set to `null` removes the setting; a missing key keeps it.
+ * Change a slide's transition, layout, section, background, master visibility and skip flag.
+ * A key set to `null` removes the setting; a missing key keeps it. `skip: false` removes the flag.
  */
 export async function saveSlideSettings(
   projectRoot: string,
@@ -710,6 +715,7 @@ export interface SlideRecord {
   background?: string;
   hide?: MasterElement[];
   show?: MasterElement[];
+  skip?: boolean;
 }
 
 /** Put a deleted slide back at `index` with its original ID, source and layout. */
@@ -731,6 +737,7 @@ export async function restoreSlide(
     background: slide.background,
     hide: slide.hide,
     show: slide.show,
+    skip: slide.skip,
   }, `Slide "${slide.id}"`));
   const layout = validateLayout(slide.layout);
   const layoutBytes = Object.keys(layout.objects).length ? serializeLayout(layout) : undefined;
@@ -1047,14 +1054,14 @@ function ensureSlideMarker(source: string, id: string, settings: SlideSettings =
   return `${marker}${lineEnding}${lineEnding}${source}`;
 }
 
-/** Write the marker attributes in the documented order: id, transition, layout, section, background, hide, show. */
+/** Write the marker attributes in the documented order: id, transition, layout, section, background, hide, show, skip. */
 function serializeSlideMarker(id: string, settings: SlideSettings = {}): string {
   const attributes: [string, string][] = [['id', id]];
   const normalized = normalizeSlideSettings(settings);
   for (const key of SLIDE_SETTING_KEYS) {
     const value = normalized[key];
     if (value === undefined) continue;
-    attributes.push([key, Array.isArray(value) ? value.join(',') : value]);
+    attributes.push([key, Array.isArray(value) ? value.join(',') : String(value)]);
   }
   for (const [name, value] of attributes) {
     if (/["\r\n\u2028\u2029]|\*\//u.test(value)) {
@@ -1382,13 +1389,13 @@ function readSlideMarker(node: MdxNode | undefined): SlideMarker | undefined {
   return { id, attributes };
 }
 
-/** Convert marker attributes to validated slide settings; hide and show are comma separated. */
+/** Convert marker attributes to validated slide settings; hide and show are comma separated, skip is "true" or "false". */
 function markerSlideSettings(marker: SlideMarker, id: string): SlideSettings {
   const raw: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(marker.attributes)) {
-    raw[name] = name === 'hide' || name === 'show'
-      ? value.split(',').map((item) => item.trim()).filter(Boolean)
-      : value;
+    if (name === 'hide' || name === 'show') raw[name] = value.split(',').map((item) => item.trim()).filter(Boolean);
+    else if (name === 'skip') raw[name] = value === 'true' ? true : value === 'false' ? false : value;
+    else raw[name] = value;
   }
   return validateSlideSettings(raw, `Slide "${id}"`);
 }
@@ -1569,7 +1576,7 @@ function canonicalJson(value: unknown): string {
 /** Validate the settings fields of a manifest entry or marker. Other keys are ignored; null means absent. */
 function validateSlideSettings(raw: Record<string, unknown>, label: string): SlideSettings {
   const settings: SlideSettings = {};
-  const { transition, layout, section, background, hide, show } = raw;
+  const { transition, layout, section, background, hide, show, skip } = raw;
   if (transition != null) {
     if (!isTransition(transition)) throw new ProjectStoreError(`${label} has an unsupported transition.`);
     settings.transition = transition;
@@ -1590,6 +1597,10 @@ function validateSlideSettings(raw: Record<string, unknown>, label: string): Sli
     }
     settings[key] = [...value] as MasterElement[];
   }
+  if (skip != null) {
+    if (typeof skip !== 'boolean') throw new ProjectStoreError(`${label} skip must be true or false.`);
+    if (skip) settings.skip = true;
+  }
   return settings;
 }
 
@@ -1600,7 +1611,8 @@ function validateSlideSettingsUpdate(value: unknown): SlideSettingsUpdate {
   for (const key of Object.keys(value)) {
     if (!(SLIDE_SETTING_KEYS as readonly string[]).includes(key)) throw new ProjectStoreError(`Unknown slide setting "${key}".`);
     if (value[key] === undefined) continue;
-    if (value[key] === null) {
+    // `skip: false` removes the flag like `null` does.
+    if (value[key] === null || (key === 'skip' && value[key] === false)) {
       update[key] = null;
       continue;
     }
@@ -1610,7 +1622,7 @@ function validateSlideSettingsUpdate(value: unknown): SlideSettingsUpdate {
   return update as SlideSettingsUpdate;
 }
 
-/** Drop `transition: none` and empty lists, and order the keys as they are written. */
+/** Drop `transition: none`, empty lists and `skip: false`, and order the keys as they are written. */
 function normalizeSlideSettings(settings: SlideSettings): SlideSettings {
   const normalized: SlideSettings = {};
   if (settings.transition && settings.transition !== 'none') normalized.transition = settings.transition;
@@ -1619,6 +1631,7 @@ function normalizeSlideSettings(settings: SlideSettings): SlideSettings {
   if (settings.background !== undefined) normalized.background = settings.background;
   if (settings.hide?.length) normalized.hide = [...settings.hide];
   if (settings.show?.length) normalized.show = [...settings.show];
+  if (settings.skip) normalized.skip = true;
   return normalized;
 }
 
@@ -1627,14 +1640,15 @@ function manifestSlideSettings(slide: ManifestSlide): SlideSettings {
 }
 
 /** The settings fields of a project slide, each only when set (transition is handled separately). */
-function projectSlideSettings(slide: ManifestSlide): Pick<Slide, 'slideLayout' | 'section' | 'background' | 'hide' | 'show'> {
-  const { layout, section, background, hide, show } = normalizeSlideSettings(manifestSlideSettings(slide));
+function projectSlideSettings(slide: ManifestSlide): Pick<Slide, 'slideLayout' | 'section' | 'background' | 'hide' | 'show' | 'skip'> {
+  const { layout, section, background, hide, show, skip } = normalizeSlideSettings(manifestSlideSettings(slide));
   return {
     ...(layout !== undefined ? { slideLayout: layout } : {}),
     ...(section !== undefined ? { section } : {}),
     ...(background !== undefined ? { background } : {}),
     ...(hide ? { hide } : {}),
     ...(show ? { show } : {}),
+    ...(skip ? { skip: true as const } : {}),
   };
 }
 

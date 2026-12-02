@@ -47,6 +47,8 @@ export interface RenderSlide {
 	hide?: readonly string[];
 	/** Master elements to show even when the layout hides them. */
 	show?: readonly string[];
+	/** Left out of the presentation: not counted in `{page}` and `{total}`, and drawn without a page number. */
+	skip?: boolean;
 }
 
 export interface RenderProject {
@@ -299,6 +301,8 @@ function renderMaster(project: RenderProject, slide: RenderSlide, slideTitle: st
 			}
 		}
 	}
+	// Page numbers count presented slides only; a skipped slide has no page of its own.
+	const presented = slides.filter((candidate) => !candidate.skip);
 	const values: Record<string, string> = {
 		title: project.title ?? '',
 		slide: slideTitle,
@@ -306,12 +310,12 @@ function renderMaster(project: RenderProject, slide: RenderSlide, slideTitle: st
 		affiliation: master.affiliation ?? '',
 		date: master.date ?? '',
 		section,
-		page: String(index === -1 ? 1 : index + 1),
-		total: String(index === -1 ? 1 : slides.length),
+		page: slide.skip ? '' : String(index === -1 ? 1 : slides.slice(0, index).filter((candidate) => !candidate.skip).length + 1),
+		total: String(index === -1 ? (slide.skip ? 0 : 1) : presented.length),
 	};
 	const text = (element: 'header' | 'footer' | 'pageNumber') => {
 		const template = master[element];
-		if (!hasText(template) || hidden.has(element)) return '';
+		if (!hasText(template) || hidden.has(element) || (element === 'pageNumber' && slide.skip)) return '';
 		const filled = fillMasterTemplate(template, values);
 		return filled.trim() === '' ? '' : filled;
 	};

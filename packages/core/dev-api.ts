@@ -184,7 +184,7 @@ async function handleRequest(
       if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string' ||
           !isSlideSettingsBody(body.settings)) {
         return sendJson(response, 400, {
-          error: 'Expected { id, revision, settings: { transition?, layout?, section?, background?, hide?, show? } }.',
+          error: 'Expected { id, revision, settings: { transition?, layout?, section?, background?, hide?, show?, skip? } }.',
         });
       }
       return sendJson(response, 200, await saveSlideSettings(context.root, {
@@ -325,7 +325,8 @@ async function handleRequest(
             (restore.slide.format !== undefined && restore.slide.format !== 'md' && restore.slide.format !== 'mdx') ||
             (restore.slide.transition !== undefined && !isTransition(restore.slide.transition)) ||
             !['slideLayout', 'section', 'background'].every((key) => isOptionalString((restore.slide as Record<string, unknown>)[key])) ||
-            !isOptionalStringList(restore.slide.hide) || !isOptionalStringList(restore.slide.show)) {
+            !isOptionalStringList(restore.slide.hide) || !isOptionalStringList(restore.slide.show) ||
+            (restore.slide.skip !== undefined && typeof restore.slide.skip !== 'boolean')) {
           return sendJson(response, 400, { error: 'Expected { restore: { index, slide } }.' });
         }
         const slide = restore.slide;
@@ -343,6 +344,7 @@ async function handleRequest(
             ...(slide.background !== undefined ? { background: slide.background as string } : {}),
             ...(slide.hide !== undefined ? { hide: slide.hide as MasterElement[] } : {}),
             ...(slide.show !== undefined ? { show: slide.show as MasterElement[] } : {}),
+            ...(slide.skip === true ? { skip: true } : {}),
           },
         }));
       }
@@ -466,6 +468,7 @@ function isSlideSettingsBody(value: unknown): boolean {
   if (!isRecord(value)) return false;
   return Object.entries(value).every(([key, setting]) => {
     if (key === 'hide' || key === 'show') return setting === null || isOptionalStringList(setting);
+    if (key === 'skip') return setting === null || typeof setting === 'boolean';
     return ['transition', 'layout', 'section', 'background'].includes(key) && (setting === null || typeof setting === 'string');
   });
 }

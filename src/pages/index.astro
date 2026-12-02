@@ -250,6 +250,10 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 									<button type="button" class="segment" data-master-toggle="logo" aria-pressed="false">Logo</button>
 								</div>
 								<p class="slide-info-copy" id="master-toggle-hint">Set up master elements under Presentation.</p>
+								<div class="property-label master-label"><span>Visibility</span></div>
+								<div class="segmented arrange-row" role="group" aria-label="Slide in the presentation">
+									<button type="button" class="segment" id="slide-skip" aria-pressed="false" title="Keep the slide in the project but leave it out of the presentation">Skip slide</button>
+								</div>
 							</div>
 							<div class="section-title presentation-title"><span>Presentation</span><span class="object-kind">ALL SLIDES</span></div>
 							<div class="style-section design-section" id="presentation-design">

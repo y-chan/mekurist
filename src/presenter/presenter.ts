@@ -39,7 +39,8 @@ if (presenter) {
 		const active = slides[currentIndex];
 		if (counter) {
 			const title = active?.dataset.slideTitle;
-			counter.textContent = `${currentIndex + 1} / ${slides.length}${title ? ` · ${title}` : ''}`;
+			// Skipped slides are not in the page, so this counts presented slides only.
+			counter.textContent = `${slides.length ? currentIndex + 1 : 0} / ${slides.length}${title ? ` · ${title}` : ''}`;
 		}
 		if (previousButton) previousButton.disabled = currentIndex <= 0;
 		if (nextButton) nextButton.disabled = currentIndex >= slides.length - 1;
@@ -287,6 +288,7 @@ if (presenter) {
 	}
 
 	setActive(currentIndex);
+	// A hash naming a skipped or unknown slide finds nothing and keeps the first slide.
 	const hashIndex = indexFromHash();
 	if (hashIndex >= 0) setActive(hashIndex);
 	updateScale();

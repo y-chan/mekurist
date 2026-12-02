@@ -206,7 +206,7 @@ function renderSlideList() {
 	project.slides.forEach((slide, index) => {
 		const button = document.createElement('button');
 		button.type = 'button';
-		button.className = `slide-card${slide.id === currentId ? ' is-active' : ''}`;
+		button.className = `slide-card${slide.id === currentId ? ' is-active' : ''}${slide.skip ? ' is-skipped' : ''}`;
 		button.dataset.slideId = slide.id;
 		button.tabIndex = slide.id === currentId ? 0 : -1;
 		button.setAttribute('role', 'option');
@@ -230,6 +230,14 @@ function renderSlideList() {
 		caption.className = 'slide-card-caption';
 		caption.innerHTML = `<span class="slide-number">${String(index + 1).padStart(2, '0')}</span><strong></strong>`;
 		caption.querySelector('strong')!.textContent = slide.title || `Untitled slide ${index + 1}`;
+		if (slide.skip) {
+			// Visible text, so it is also part of the card's accessible name.
+			const badge = document.createElement('span');
+			badge.className = 'slide-skip-badge';
+			badge.textContent = 'Skipped';
+			badge.title = 'Not shown in the presentation';
+			caption.append(badge);
+		}
 		button.append(preview, caption);
 		button.draggable = true;
 		button.addEventListener('click', () => void selectSlide(slide.id));
@@ -297,9 +305,12 @@ slideList.addEventListener('drop', (event) => {
 });
 
 async function renderThumbnail(slide: Slide, preview: HTMLElement, target: HTMLElement) {
-	// Theme, master and page numbers also change a slide's picture.
-	const index = project?.slides.findIndex((candidate) => candidate.id === slide.id) ?? -1;
-	const key = `${slide.id}@${slide.revision}@${project?.settingsRevision}@${index}/${project?.slides.length}`;
+	// Theme, master and page numbers also change a slide's picture. Page numbers count presented slides only.
+	const slides = project?.slides ?? [];
+	const index = slides.findIndex((candidate) => candidate.id === slide.id);
+	const page = slides.slice(0, Math.max(index, 0)).filter((candidate) => !candidate.skip).length;
+	const total = slides.filter((candidate) => !candidate.skip).length;
+	const key = `${slide.id}@${slide.revision}@${project?.settingsRevision}@${index}:${page}/${total}`;
 	try {
 		let html = thumbnailHtml.get(key);
 		if (!html) {
@@ -363,7 +374,7 @@ function updateSlideChrome() {
 	}
 	$('#active-slide-title').textContent = slide.title || `Slide ${index + 1}`;
 	$('#active-index').textContent = String(index + 1).padStart(2, '0');
-	presentLink.href = `${api('present/')}#${encodeURIComponent(slide.id)}`;
+	presentLink.href = presenterUrl(slide.id);
 	renderSlideList();
 	updateConflictBanner();
 	updateSaveStatus();
@@ -2098,7 +2109,7 @@ async function duplicateSelectedObject() {
 type SlideSnapshot = { source: string; layout: Layout; format?: 'md' | 'mdx' };
 type SlideRecord = {
 	id: string; title: string; transition?: Transition; source: string; format?: 'md' | 'mdx'; layout: Layout;
-	slideLayout?: string; section?: string; background?: string; hide?: MasterElement[]; show?: MasterElement[];
+	slideLayout?: string; section?: string; background?: string; hide?: MasterElement[]; show?: MasterElement[]; skip?: boolean;
 };
 type HistoryEntry =
 	| { kind: 'layout'; label: string; slideId: string; before: Layout; after: Layout }
@@ -2287,6 +2298,7 @@ function slideRecord(state: SlideState): SlideRecord {
 		...(slide.background ? { background: slide.background } : {}),
 		...(slide.hide?.length ? { hide: [...slide.hide] } : {}),
 		...(slide.show?.length ? { show: [...slide.show] } : {}),
+		...(slide.skip ? { skip: true } : {}),
 	};
 }
 
@@ -2391,6 +2403,7 @@ const THEME_FONTS: [string, string][] = [
 const slideLayoutSelect = $<HTMLSelectElement>('#slide-layout');
 const slideSectionInput = $<HTMLInputElement>('#slide-section');
 const slideBackgroundInput = $<HTMLInputElement>('#slide-background');
+const slideSkipButton = $<HTMLButtonElement>('#slide-skip');
 const themePresetSelect = $<HTMLSelectElement>('#theme-preset');
 const themeFontSizeInput = $<HTMLInputElement>('#theme-font-size');
 const logoInput = $<HTMLInputElement>('#logo-input');
@@ -2404,6 +2417,7 @@ function slideSettingsPatchOf(slide: Slide, keys: SlideSettingsPatch): SlideSett
 		background: slide.background ?? null,
 		hide: slide.hide?.length ? slide.hide : null,
 		show: slide.show?.length ? slide.show : null,
+		skip: slide.skip ? true : null,
 	};
 	return Object.fromEntries(Object.keys(keys).map((key) => [key, current[key as keyof SlideSettingsPatch] ?? null]));
 }
@@ -2478,6 +2492,7 @@ function updateDesignInspector() {
 			button.title = available ? '' : 'Set this element under Presentation first';
 		}
 		$('#master-toggle-hint').hidden = configured > 0;
+		setPressed(slideSkipButton, Boolean(slide.skip));
 	}
 	selectValue(themePresetSelect, project.theme?.preset ?? 'default');
 	for (const input of document.querySelectorAll<HTMLInputElement>('[data-theme-field]')) {
@@ -2608,6 +2623,7 @@ function bindDesignControls() {
 	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-master-toggle]')) {
 		button.addEventListener('click', () => toggleMasterElement(button.dataset.masterToggle as MasterElement));
 	}
+	slideSkipButton.addEventListener('click', () => toggleSlideSkip());
 	themePresetSelect.addEventListener('change', () => {
 		const preset = themePresetSelect.value;
 		// A preset replaces the custom colors and fonts.
@@ -2728,9 +2744,27 @@ function runOnObject(slideId: string, objectId: string, action: (object: HTMLEle
 	});
 }
 
+/**
+ * The presenter URL that starts at `slideId`. Skipped slides are not in the presentation,
+ * so a skipped slide starts at the next presented slide, or at the first one when none follows.
+ */
+function presenterUrl(slideId = currentId) {
+	const slides = project?.slides ?? [];
+	const index = slides.findIndex((slide) => slide.id === slideId);
+	const target = index < 0 ? undefined : slides.slice(index).find((slide) => !slide.skip);
+	return target ? `${api('present/')}#${encodeURIComponent(target.id)}` : api('present/');
+}
+
 function openPresenter(slideId = currentId) {
-	const url = slideId ? `${api('present/')}#${encodeURIComponent(slideId)}` : api('present/');
-	window.open(url, '_blank', 'noopener,noreferrer');
+	window.open(presenterUrl(slideId), '_blank', 'noopener,noreferrer');
+}
+
+/** Skip a slide in the presentation, or show it again. Recorded as a slide settings undo step. */
+function toggleSlideSkip(slideId = currentId) {
+	runOnSlide(slideId, () => {
+		const slide = currentSlide();
+		if (slide) void saveSlideSettings({ skip: slide.skip ? null : true }, slide.skip ? 'Show slide' : 'Skip slide');
+	});
 }
 
 function slideMenuEntries(slideId: string): ContextMenuEntry[] {
@@ -2748,6 +2782,11 @@ function slideMenuEntries(slideId: string): ContextMenuEntry[] {
 		{ label: 'Move down', shortcut: '⌥↓', disabled: slideMutation || index < 0 || index >= (project?.slides.length ?? 0) - 1, action: () => whenTextIdle(() => moveSlideBy(slideId, 1)) },
 		{ label: 'Delete slide', disabled: slideMutation || !slideStates.has(slideId), action: () => whenTextIdle(() => void deleteSlideById(slideId)) },
 		{ type: 'separator' },
+		{
+			label: project?.slides[index]?.skip ? 'Show slide' : 'Skip slide',
+			disabled: slideMutation || !slideStates.has(slideId) || Boolean(slideStates.get(slideId)?.conflict),
+			action: () => toggleSlideSkip(slideId),
+		},
 		{ label: 'Present from this slide', action: () => openPresenter(slideId) },
 	];
 }

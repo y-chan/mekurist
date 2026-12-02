@@ -198,6 +198,10 @@ button { color: inherit; }
 .slide-number { flex: 0 0 auto; color: var(--ui-text-faint); font-family: var(--ui-font-mono); font-size: var(--ui-font-size-sm); }
 .slide-card-caption strong { overflow: hidden; color: var(--ui-text-secondary); font-size: var(--ui-font-size-md); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .slide-card.is-active .slide-card-caption strong { color: var(--ui-accent-text); }
+/* Skipped slides stay in the list but are not presented. */
+.slide-card.is-skipped .slide-thumbnail { opacity: .4; }
+.slide-card.is-skipped .slide-card-caption strong { color: var(--ui-text-faint); }
+.slide-skip-badge { flex: 0 0 auto; margin-left: auto; padding: 1px 5px; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-radius-xs); color: var(--ui-text-muted); font-family: var(--ui-font-mono); font-size: var(--ui-font-size-2xs); text-transform: uppercase; letter-spacing: .5px; }
 .slide-action {
 	width: 100%;
 	flex: 0 0 auto;
