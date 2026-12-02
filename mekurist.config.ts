@@ -6,6 +6,3 @@ export const rendererConfig: RendererConfig = {
 	plugins: [calloutPlugin],
 };
 
-export const editablePluginComponents = (rendererConfig.plugins ?? []).flatMap((plugin) =>
-	plugin.components.filter((component) => component.editableText).map((component) => component.name),
-);

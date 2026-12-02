@@ -10,18 +10,18 @@ The initial architecture has three boundaries.
 | --- | --- |
 | `packages/core` | Read and validate the project, persist layouts, duplicate source files, and provide the dev-only HTTP API. |
 | `packages/sdk` and `packages/renderer` | Register slide components and render Markdown or MDX and its layout as HTML. |
-| `src` | Provide the Astro editor and presenter, scale the same canvas to the viewport, and handle browser interactions. |
+| `src` | Provide the Vite plugin that serves the editor and builds the presenter, scale the same canvas to the viewport, and handle browser interactions. |
 
 ## Technical decisions
 
-- **Render on demand in development, prerender at build time.** Astro serves the application shell and builds the presenter. In development a Vite middleware reads slides from disk and invokes the same renderer that `/present/` invokes during the static build. The manifest provides explicit ordering and each slide retains a revision covering its source and layout. This path can expose file additions and duplication without restarting the server.
-- **Compile Markdown and trusted MDX on the server.** The MDX compiler handles current source text and the React runtime renders the result to HTML. Registered React slide components need no Astro hydration for the first milestone. The built page includes lightweight presenter controls and individual slide bodies. Astro Content Collections and the Astro MDX integration are natural options for build-time module rendering. Evaluating the current text directly lets the editor and static build share a single rendering path.
+- **Render on demand in development, prerender at build time.** A Vite plugin (`src/plugin/index.ts`) serves the editor page and the presenter in development and emits only the presenter during `vite build`. In development a Vite middleware reads slides from disk and invokes the same renderer that `/present/` invokes during the static build. The manifest provides explicit ordering and each slide retains a revision covering its source and layout. This path can expose file additions and duplication without restarting the server.
+- **Compile Markdown and trusted MDX on the server.** The MDX compiler handles current source text and the React runtime renders the result to HTML. Registered React slide components need no browser hydration for the first milestone. The built page includes lightweight presenter controls and individual slide bodies. Evaluating the current text directly lets the editor and static build share a single rendering path.
 - **Keep file edits narrow.** Dragging and resizing changes only the corresponding layout JSON. Duplicating a slide preserves the content bytes and object IDs, gives the slide its own ID, and inserts it in the manifest. Editing a plain MDX `Text` finds its body by literal ID and replaces the parser's source range. This preserves bytes elsewhere in the file, including comments, imports and expressions. The editor presents the replacement as plain text and the file store uses the existing revision check and atomic write.
 - **Treat external changes as concurrent edits.** The editor checks the project's current revisions while open. The server checks the submitted revision before replacing a layout. Draft layout state is held separately in the browser, so a conflict can be shown without overwriting the external edit. The development API is scoped to the local project and static output has no write routes.
 - **Use the browser's compositor for Magic Move.** The presenter gives objects transition names derived from their persistent IDs. It also matches the text of the two slides character by character and wraps each shared run in a named span while the transition plays. Duplicating a slide keeps its correspondence. Reduced-motion preferences and browsers without View Transitions can use direct slide changes.
-- **Serve the same assets in both environments.** Files in `public/assets/` are available under the Astro base path and copied to the static output. Source paths such as `../assets/images/deck.webp` refer to that asset namespace. The included deck uses a 1280 × 720 canvas, while the manifest supplies the dimensions.
+- **Serve the same assets in both environments.** Files in `public/assets/` are available under the Vite base path and copied to the static output. Source paths such as `../assets/images/deck.webp` refer to that asset namespace. The included deck uses a 1280 × 720 canvas, while the manifest supplies the dimensions.
 
-The renderer uses the MIT-licensed [MDX compiler](https://mdxjs.com/packages/mdx/), [React](https://github.com/facebook/react) and [remark-gfm](https://github.com/remarkjs/remark-gfm). Astro and Vite are also MIT-licensed. MIT is a compatible candidate for Mekurist itself. Package publication and a project license decision can be made independently of this milestone.
+The renderer uses the MIT-licensed [MDX compiler](https://mdxjs.com/packages/mdx/), [React](https://github.com/facebook/react) and [remark-gfm](https://github.com/remarkjs/remark-gfm). Vite is also MIT-licensed. MIT is a compatible candidate for Mekurist itself. Package publication and a project license decision can be made independently of this milestone.
 
 ## Verification plan
 
@@ -32,7 +32,7 @@ The renderer uses the MIT-licensed [MDX compiler](https://mdxjs.com/packages/mdx
 5. Serve the static directory with a plain HTTP server. Verify that keyboard navigation and assets work from the deployment base path and API routes are absent.
 6. Edit plain MDX text directly on the canvas, add a line break, and compare the surrounding source bytes and layout file. Verify that a stale draft cannot overwrite an external change and that the static presenter uses the saved text.
 
-The Playwright test exercises this sequence in an isolated copy under `/deck/`. It also checks that Vite hot-updates the editor stylesheet without a page reload and that Chromium's native `ViewTransition.ready` resolves after navigating to the duplicated slide. Vitest covers 4:3 Markdown output, 16:9 MDX output, the local React plugin, and revision and file-access checks. Astro components are compiled as the editor and presenter shells in both development and build. Slide-level Astro components and hydrated plugins require a separate integration path in a later phase.
+The Playwright test exercises this sequence in an isolated copy under `/deck/`. It also checks that Vite hot-updates the editor stylesheet without a page reload and that Chromium's native `ViewTransition.ready` resolves after navigating to the duplicated slide. Vitest covers 4:3 Markdown output, 16:9 MDX output, the local React plugin, and revision and file-access checks. The editor page and the presenter page come from the same Vite plugin in development and build. Hydrated plugins require a separate integration path in a later phase.
 
 The sample deck image at `public/assets/images/deck.webp` was generated with the built-in ImageGen tool and resized to WebP. The generation prompt was:
 
@@ -41,7 +41,7 @@ The sample deck image at `public/assets/images/deck.webp` was generated with the
 ## Later phases
 
 - **Practical editor** expands slide management, insertion, styling, snapping, undo and redo, and theme, master and layout authoring.
-- **Extensibility** adds typed component props, local and package plugin configuration, Astro components, hydration for interactive plugins and plugin authoring examples. The initial implementation focuses on the React registration path.
+- **Extensibility** adds typed component props, local and package plugin configuration, hydration for interactive plugins and plugin authoring examples. The initial implementation focuses on the React registration path.
 - **Developer tools** add project creation, generated project instructions, and a full validation and render CLI. Future GUI content operations can build on the source-range editing path.
 - **Presentation and export** add presenter notes and views, timing, media, PDF and PNG export, and deployment examples.
 - **Polish** covers keyboard and assistive-technology workflows, visual regression coverage and larger decks.

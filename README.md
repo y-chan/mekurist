@@ -18,7 +18,7 @@ pnpm install
 pnpm dev
 ```
 
-Open the localhost address printed by Astro. Select a text block or image, drag it on the canvas, and resize it with the selection handle. Layout changes are saved automatically after a short pause. Duplicate the slide to keep its object IDs while creating a new slide. Open **Present** and press the arrow keys to move between slides.
+Open the localhost address printed by Vite. Select a text block or image, drag it on the canvas, and resize it with the selection handle. Layout changes are saved automatically after a short pause. Duplicate the slide to keep its object IDs while creating a new slide. Open **Present** and press the arrow keys to move between slides.
 
 Use **Add slide** in the Slides panel to insert a slide after the selected slide. The new slide opens with an editable heading in the project's source format; split-file projects create `slides/<id>.mdx`.
 
@@ -40,7 +40,7 @@ The Presentation section also sets the slide size: 16:9 (1920 × 1080), 4:3 (144
 
 Undo and redo with ⌘Z and ⇧⌘Z (Ctrl+Z and Ctrl+Y elsewhere) or the toolbar buttons. Moves, resizes and bursts of Inspector changes each count as one step, as do added, pasted and deleted objects, saved text edits and list conversions. Undo returns to the slide where the step happened and restores the source and layout files. When a slide changes on disk outside the editor, its undo steps are discarded so they cannot overwrite the external edit.
 
-Use `pnpm astro dev status`, `pnpm astro dev logs`, and `pnpm astro dev stop` to manage the background editor.
+`pnpm dev` runs in the foreground; press Ctrl+C to stop the editor.
 
 ## Edit the source
 
@@ -94,7 +94,7 @@ Double-click a top-level list to edit its Markdown lines in place. Enter adds an
 
 Drag a top-level Markdown block to move it, or select a cell and drag its **Move table** handle to move the entire table. Markdown blocks keep their place in document flow. Their `position` values are offsets from that place. The first save adds an invisible `mekurist:object` comment above the moved block to link it to its layout. Keep the comment with the block when reorganizing the Markdown source.
 
-The first milestone supports registered React components rendered to static HTML. The included [Callout plugin](plugins/callout.ts) shows how to add a component to `mekurist.config.ts` and use it in MDX. Restart the editor after editing plugin code. Slide-level imports of Astro components, browser hydration, and export commands are planned for later phases.
+The first milestone supports registered React components rendered to static HTML. The included [Callout plugin](plugins/callout.ts) shows how to add a component to `mekurist.config.ts` and use it in MDX. Restart the editor after editing plugin code. Browser hydration and export commands are planned for later phases.
 
 ## Publish
 

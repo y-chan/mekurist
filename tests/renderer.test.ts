@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderSlide } from '../packages/renderer/index';
 import { anchorMarkdownObjects } from '../packages/core/markdown-text';
-import { renderProjectSlide } from '../src/presenter/render';
+import { rendererConfig } from '../mekurist.config';
 
 describe('shared slide renderer', () => {
   it('keeps Markdown blocks in flow by default and gives them placement handles', async () => {
@@ -29,13 +29,13 @@ describe('shared slide renderer', () => {
   });
 
   it('renders the local plugin, evaluated MDX and a base-aware image on a 16:9 canvas', async () => {
-    const html = await renderProjectSlide({ width: 1280, height: 720 }, {
+    const html = await renderSlide({ width: 1280, height: 720 }, {
       id: 'mdx',
       title: 'Toolkit',
       format: 'mdx',
       source: '<Callout id="note">The answer is {6 * 7}.</Callout>\n\n<Image id="paper" src="../assets/images/deck.webp" alt="Paper" />',
       layout: { version: 1, objects: { paper: { position: { x: 17, y: 26 }, size: { width: 27, height: 38 } } } },
-    }, '/deck/');
+    }, '/deck/', rendererConfig);
     expect(html).toContain('width:1280px;height:720px');
     expect(html).toContain('The answer is 42.');
     expect(html).toContain('data-object-id="note"');

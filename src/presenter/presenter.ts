@@ -1,3 +1,7 @@
+import 'katex/dist/katex.min.css';
+import '../styles/tokens.css';
+import '../styles/slides.css';
+import './presenter.css';
 import { prepareSlideMorph } from './text-morph';
 
 type ViewTransitionStarter = (this: Document, update: () => void) => {

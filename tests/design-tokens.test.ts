@@ -44,7 +44,7 @@ async function listFiles(directory: string, extensions: string[]): Promise<strin
 	return files.flat();
 }
 
-/** Returns CSS from a .css file, or the contents of <style> blocks in an .astro file. */
+/** Returns CSS from a .css file, or the contents of <style> blocks in an HTML file. */
 async function readStyles(file: string): Promise<string> {
 	const source = await readFile(path.join(repo, file), 'utf8');
 	if (file.endsWith('.css')) return source;
@@ -127,7 +127,7 @@ function customProperties(css: string, selectorPattern: RegExp): Set<string> {
 describe('UI design tokens', async () => {
 	const styleFiles = [
 		...(await listFiles('src', ['.css'])),
-		...(await listFiles('src', ['.astro'])),
+		...(await listFiles('src', ['.html'])),
 	].filter((file) => !excludedFiles.has(file));
 	const tokensCss = await readFile(path.join(repo, tokensFile), 'utf8');
 	const definedTokens = customProperties(tokensCss, /./);
@@ -144,7 +144,7 @@ describe('UI design tokens', async () => {
 	});
 
 	test('every referenced --ui-* token is defined in tokens.css', async () => {
-		const sources = await listFiles('src', ['.css', '.astro', '.ts']);
+		const sources = await listFiles('src', ['.css', '.html', '.ts']);
 		const missing: string[] = [];
 		for (const file of sources) {
 			const source = await readFile(path.join(repo, file), 'utf8');
