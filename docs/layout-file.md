@@ -90,7 +90,7 @@ In the editor:
 - Clicking a member selects the whole group, shown with a dashed frame. Dragging, arrow keys, alignment, styles and Delete apply to every member. Shift-click, ⌘-click, a marquee and ⌘A add or remove whole groups.
 - Double-click or ⌥-click a member to select it alone. This enters the group: further clicks select single members until you click outside the group or press Esc. A text member needs a second double-click to edit its text. Choosing an object in the object list also selects it alone.
 - **Ungroup** (⇧⌘G) removes the `group` field from every member of each group that has a selected member. The members stay selected.
-- Copy works on the primary selected object only. A pasted object does not join the copied object's group, and it is not locked. Deleting members removes their entries; when one member is left, its `group` field is removed as well.
+- Copy, cut, paste and duplicate act on the whole selection; see [Copy and paste](#copy-and-paste) for how groups are pasted. Deleting members removes their entries; when one member is left, its `group` field is removed as well.
 
 ## Locks
 
@@ -100,6 +100,26 @@ In the editor:
 - It cannot be moved, resized, nudged, aligned, distributed, cut or deleted. When a group is moved, its locked members stay where they are; Delete removes only the unlocked objects of a selection.
 - Select it from the object list, where it shows a lock icon, or right-click it on the canvas. The selection frame shows a lock, the position and size fields are read-only, and **Unlock** (⇧⌘L) is offered in the right-click menu and the Inspector. Its text and styles can still be edited.
 - **Lock** (⌘L) locks every selected object.
+
+## Copy and paste
+
+Copy (⌘C), cut (⌘X), paste (⌘V) and **Duplicate** in the right-click menu act on every selected object. A paste writes the slide source and the layout file once, so it is one undo step, and the pasted objects are selected afterwards.
+
+- **Source.** Each copied JSX object or Markdown block is appended after the slide's content, in the order the originals have in their source, separated by blank lines. An object inside another selected object is copied as part of the outer one. A Markdown block is pasted in document flow and gets no layout entry. Pasting into a `.md` slide converts it to `.mdx`, as adding an object does.
+- **IDs.** A pasted object keeps its ID when the target slide does not use it yet; otherwise it gets the first free numbered ID, such as `summary-2`. IDs are also unique within one paste.
+- **Layout.** Each pasted object gets the copied object's `position`, `size`, `rotation`, `zIndex`, `crop` and `style`. On the slide the objects were copied from, every copy moves by 1/64 of the slide width right and down, so the copies keep their relative positions; the next paste moves them again.
+- **Groups.** When the copied objects include every member of a group, the copies form a new group with the first free ID of the form `group-<n>` on the target slide. Members of a group that was copied only in part, for example one member selected inside an entered group, paste ungrouped.
+- **Locks.** `locked` is not pasted: copies can be moved and deleted. Cut copies and removes only the unlocked objects of the selection; locked objects stay where they are.
+- **Cut** is a copy followed by a delete. Copying does not change the slide, so a cut is one undo step.
+
+The system clipboard receives the copied source with a blank line between objects, for use in a text editor. Pasting text copied outside the editor does not create objects; pasting an image file adds an image. One copy or paste handles at most 200 objects and 1,000,000 characters of source.
+
+The development server exposes the same operations:
+
+| Request | Result |
+| --- | --- |
+| `GET /api/objects?id=<slide>&objectIds=<a>&objectIds=<b>…` | `{ objects: [{ objectId, snippet, layout? }] }` in source order. `layout` has no `group` when the group was copied only in part. |
+| `POST /api/objects` with `{ id, revision, objects: [{ snippet, layout? }] }` | `{ project, objectIds }`, the new IDs in source order. Each snippet is Markdown without object IDs or one JSX element with a literal ID. A paste with an invalid object writes nothing. |
 
 ## What groups and locks do not change
 

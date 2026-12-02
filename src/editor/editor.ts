@@ -1023,6 +1023,14 @@ function attachCanvasInteractions(canvas: HTMLElement) {
 		const text = target?.closest<HTMLElement>(textObjectSelector);
 		const id = canvasObjectId(text);
 		if (textEdit || !id || selectedObjectId === id || lockedTarget(target)) return;
+		// Focusing a group member from outside the selection, as a right-click
+		// does, selects the whole group like a click.
+		const movable = text?.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
+		const group = movable ? objectGroup(movable) : undefined;
+		if (movable && group && group !== enteredGroup && !selectionIds().includes(movable)) {
+			selectObjects(withGroups([movable]));
+			return;
+		}
 		selectedObjectId = id;
 		updateSelectionInspector();
 	});
@@ -2733,12 +2741,13 @@ async function insertEditorSlide(mode: 'add' | 'duplicate') {
 
 type ObjectRequest = {
 	kind?: 'text' | 'rectangle' | 'ellipse' | 'image' | 'line' | 'arrow' | 'list';
-	snippet?: string;
 	asset?: string;
 	alt?: string;
 	layout?: LayoutObject;
 };
-type ObjectClipboard = { slideId: string; snippet: string; layout?: LayoutObject };
+/** Copied objects in source order, as read from GET /api/objects?objectIds=…. */
+type CopiedObject = { snippet: string; layout?: LayoutObject };
+type ObjectClipboard = { slideId: string; objects: CopiedObject[] };
 
 const imageInput = $<HTMLInputElement>('#image-input');
 const toolButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-insert]')];
@@ -2837,7 +2846,7 @@ async function insertObject(request: ObjectRequest, options: { editText?: boolea
 		return;
 	}
 	const result = await mutateSlideSource<{ objectId?: string }>('Could not add the object.', (state) =>
-		jsonRequest('api/objects', 'POST', { id: state.slide.id, revision: state.revision, ...request }), request.snippet ? 'Paste' : 'Add object');
+		jsonRequest('api/objects', 'POST', { id: state.slide.id, revision: state.revision, ...request }), 'Add object');
 	if (!result) return;
 	if (result.objectId) {
 		selectCanvasObject(result.objectId);
@@ -2845,7 +2854,7 @@ async function insertObject(request: ObjectRequest, options: { editText?: boolea
 		const object = selectedElement();
 		if (options.editText && object?.matches(textObjectSelector)) await openTextEditor(object, { selectAll: true });
 	}
-	showToast(request.snippet ? 'Pasted' : 'Object added');
+	showToast('Object added');
 }
 
 function insertStandardObject(kind: Exclude<ObjectRequest['kind'], 'image' | undefined>) {
@@ -2918,54 +2927,91 @@ async function deleteSelectedObject() {
 		if (selectionIds().length) showToast('Unlock the object to delete it.');
 		return;
 	}
-	const result = await mutateSlideSource('Could not delete the object.', (state) =>
-		jsonRequest('api/objects', 'DELETE', { id: state.slide.id, revision: state.revision, objectIds }), 'Delete');
-	if (!result) return;
-	selectCanvasObject('');
-	showToast(objectIds.length > 1 ? `${objectIds.length} objects deleted` : 'Object deleted');
+	if (await deleteObjects(objectIds, 'Delete')) {
+		showToast(objectIds.length > 1 ? `${objectIds.length} objects deleted` : 'Object deleted');
+	}
 }
 
-async function copySelectedObject(): Promise<boolean> {
-	const objectId = selectedMovableId();
+/** Remove objects from the current slide as one undo step labelled `label`. */
+async function deleteObjects(objectIds: string[], label: string): Promise<boolean> {
+	const result = await mutateSlideSource('Could not delete the object.', (state) =>
+		jsonRequest('api/objects', 'DELETE', { id: state.slide.id, revision: state.revision, objectIds }), label);
+	if (!result) return false;
+	selectCanvasObject('');
+	return true;
+}
+
+/**
+ * Copy objects of the current slide, by default the whole selection, to the
+ * editor clipboard in source order. The system clipboard gets their source,
+ * separated by blank lines.
+ */
+async function copySelectedObjects(objectIds = selectionIds()): Promise<boolean> {
 	const state = currentState();
-	if (!objectId || !state) return false;
+	if (!objectIds.length || !state) return false;
 	try {
 		if (state.dirty || state.saving) await settleSlide(state);
-		const query = new URLSearchParams({ id: state.slide.id, objectId });
+		const query = new URLSearchParams([['id', state.slide.id], ...objectIds.map((id) => ['objectIds', id])]);
 		const response = await fetch(`${api('api/objects')}?${query}`, { cache: 'no-store' });
-		const body = await response.json() as { snippet?: string; layout?: LayoutObject; error?: string };
-		if (!response.ok || typeof body.snippet !== 'string') throw new Error(body.error || 'Could not copy the object.');
-		objectClipboard = { slideId: state.slide.id, snippet: body.snippet, ...(body.layout ? { layout: body.layout } : {}) };
-		void navigator.clipboard?.writeText(body.snippet).catch(() => undefined);
+		const body = await response.json() as { objects?: CopiedObject[]; error?: string };
+		if (!response.ok || !Array.isArray(body.objects) || !body.objects.length) throw new Error(body.error || 'Could not copy the objects.');
+		const objects = body.objects.map(({ snippet, layout }) => ({ snippet, ...(layout ? { layout } : {}) }));
+		objectClipboard = { slideId: state.slide.id, objects };
+		void navigator.clipboard?.writeText(objects.map((object) => object.snippet).join('\n\n')).catch(() => undefined);
 		return true;
 	} catch (error) {
-		showToast(error instanceof Error ? error.message : 'Could not copy the object.');
+		showToast(error instanceof Error ? error.message : 'Could not copy the objects.');
 		return false;
 	}
 }
 
-async function pasteObject() {
+/**
+ * Paste the clipboard as one undo step and select the pasted objects. On the
+ * slide they were copied from, every copy moves by the same step, so the
+ * copies keep their relative positions and repeated pastes cascade.
+ */
+async function pasteObjects() {
 	const clipboard = objectClipboard;
 	if (!clipboard || !currentState()) return;
-	const layout = clipboard.layout ? clone(clipboard.layout) : undefined;
-	if (layout?.position && clipboard.slideId === currentId) {
-		const step = Math.round((project?.width ?? 1920) / 64);
-		layout.position = { x: layout.position.x + step, y: layout.position.y + step };
-		clipboard.layout = clone(layout);
-	}
-	await insertObject({ snippet: clipboard.snippet, ...(layout ? { layout } : {}) });
-}
-
-async function cutSelectedObject() {
-	if (isLocked(selectedMovableId())) {
-		showToast('Unlock the object to cut it.');
+	if (textEdit) {
+		finishTextEditThen(() => void pasteObjects());
 		return;
 	}
-	if (await copySelectedObject()) await deleteSelectedObject();
+	const objects = clone(clipboard.objects);
+	if (clipboard.slideId === currentId) {
+		const step = Math.round((project?.width ?? 1920) / 64);
+		for (const { layout } of objects) {
+			if (layout?.position) layout.position = { x: layout.position.x + step, y: layout.position.y + step };
+		}
+		clipboard.objects = clone(objects);
+	}
+	const result = await mutateSlideSource<{ objectIds?: string[] }>('Could not paste the objects.', (state) =>
+		jsonRequest('api/objects', 'POST', { id: state.slide.id, revision: state.revision, objects }), 'Paste');
+	if (!result) return;
+	const pasted = result.objectIds ?? [];
+	const selectable = pasted.filter((id) => movableById(id));
+	if (selectable.length) {
+		selectObjects(selectable);
+		bringSelectedObjectIntoView();
+	}
+	showToast(pasted.length > 1 ? `${pasted.length} objects pasted` : 'Pasted');
 }
 
-async function duplicateSelectedObject() {
-	if (await copySelectedObject()) await pasteObject();
+/** Copy the unlocked objects of the selection and delete them; locked objects stay. */
+async function cutSelectedObjects() {
+	if (textEdit) return;
+	const selected = selectionIds();
+	const objectIds = selected.filter((id) => !isLocked(id));
+	if (!objectIds.length) {
+		if (selected.length) showToast('Unlock the object to cut it.');
+		return;
+	}
+	if (!(await copySelectedObjects(objectIds))) return;
+	if (await deleteObjects(objectIds, 'Cut')) showToast(objectIds.length > 1 ? `${objectIds.length} objects cut` : 'Cut');
+}
+
+async function duplicateSelectedObjects() {
+	if (await copySelectedObjects()) await pasteObjects();
 }
 
 type SlideSnapshot = { source: string; layout: Layout; format?: 'md' | 'mdx' };
@@ -3837,10 +3883,10 @@ function objectMenuEntries(object: HTMLElement): ContextMenuEntry[] {
 		const ids = selectionIds().includes(movable) ? selectionIds() : [movable];
 		const commands = selectionCommands(ids);
 		entries.push(
-			{ label: 'Cut', shortcut: `${shortcutModifier}X`, disabled: busy || isLocked(movable), action: select(() => void cutSelectedObject()) },
-			{ label: 'Copy', shortcut: `${shortcutModifier}C`, disabled: !state, action: select(() => void copySelectedObject()) },
-			{ label: 'Paste', shortcut: `${shortcutModifier}V`, disabled: busy || !objectClipboard, action: () => runOnSlide(slideId, () => void pasteObject()) },
-			{ label: 'Duplicate', disabled: busy, action: select(() => void duplicateSelectedObject()) },
+			{ label: 'Cut', shortcut: `${shortcutModifier}X`, disabled: busy || ids.every(isLocked), action: select(() => void cutSelectedObjects()) },
+			{ label: 'Copy', shortcut: `${shortcutModifier}C`, disabled: !state, action: select(() => void copySelectedObjects()) },
+			{ label: 'Paste', shortcut: `${shortcutModifier}V`, disabled: busy || !objectClipboard, action: () => runOnSlide(slideId, () => void pasteObjects()) },
+			{ label: 'Duplicate', disabled: busy, action: select(() => void duplicateSelectedObjects()) },
 			{ label: 'Delete', shortcut: '⌫', disabled: busy || ids.every(isLocked), action: select(() => void deleteSelectedObject()) },
 			{ type: 'separator' },
 			{ label: 'Group', shortcut: `${shortcutModifier}G`, disabled: busy || !commands.group, action: select(groupSelection) },
@@ -3861,7 +3907,7 @@ function canvasMenuEntries(anchor?: { x: number; y: number }): ContextMenuEntry[
 		{ label: 'Zoom out', disabled, action: () => setZoom(activeScale() / 1.12, anchor) },
 		{ label: 'Fit slide to view', disabled, action: setFitZoom },
 		{ type: 'separator' },
-		{ label: 'Paste', shortcut: `${shortcutModifier}V`, disabled: disabled || !objectClipboard || slideMutation, action: () => void pasteObject() },
+		{ label: 'Paste', shortcut: `${shortcutModifier}V`, disabled: disabled || !objectClipboard || slideMutation, action: () => void pasteObjects() },
 		{ type: 'separator' },
 		...slideMenuEntries(currentId),
 	];
@@ -4243,12 +4289,12 @@ window.addEventListener('keydown', (event) => {
 		const key = event.key.toLowerCase();
 		if (key === 'c' && selectedMovableId() && !textSelected) {
 			event.preventDefault();
-			void copySelectedObject().then((copied) => { if (copied) showToast('Copied'); });
+			void copySelectedObjects().then((copied) => { if (copied) showToast('Copied'); });
 			return;
 		}
 		if (key === 'x' && selectedMovableId() && !textSelected) {
 			event.preventDefault();
-			void cutSelectedObject();
+			void cutSelectedObjects();
 			return;
 		}
 		if (key === 'a' && currentSlide() && !inObjectList && !textSelected) {
@@ -4271,7 +4317,7 @@ window.addEventListener('keydown', (event) => {
 		if (key === 'v' && objectClipboard) {
 			// A paste event carrying an image file replaces this internal paste.
 			window.clearTimeout(pendingInternalPaste);
-			pendingInternalPaste = window.setTimeout(() => void pasteObject(), 60);
+			pendingInternalPaste = window.setTimeout(() => void pasteObjects(), 60);
 			return;
 		}
 	}
