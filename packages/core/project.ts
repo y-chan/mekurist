@@ -38,6 +38,7 @@ import {
   scaleThemeFontSize,
   type CanvasPolicy,
 } from './canvas.js';
+import { dropLoneGroups, isGroupId } from './groups.js';
 import { resolveTheme } from '../renderer/design.js';
 
 export type Transition = 'none' | 'fade' | 'magic-move' | 'text-only';
@@ -89,6 +90,10 @@ export interface LayoutObject {
   rotation?: number;
   zIndex?: number;
   style?: Record<string, string | number>;
+  /** Group ID shared by every member of a group, such as `group-1`; see groups.ts. */
+  group?: string;
+  /** Locked objects cannot be moved, resized or deleted in the editor. Only `true` is stored. */
+  locked?: true;
 }
 
 export interface SlideLayout {
@@ -764,8 +769,14 @@ export async function insertSlideObject(
 
     let layout = slide.layout;
     if (objectId) {
-      const placed = validateLayout({ version: 1, objects: { [objectId]: layoutInput } });
-      layout = { version: 1, objects: { ...slide.layout.objects, ...placed.objects } };
+      const placed = validateLayout({ version: 1, objects: { [objectId]: layoutInput } }).objects[objectId]!;
+      if (input.snippet !== undefined) {
+        // A pasted object is a new, independent object: it does not join the
+        // group of the copied object and is not locked.
+        delete placed.group;
+        delete placed.locked;
+      }
+      layout = { version: 1, objects: { ...slide.layout.objects, [objectId]: placed } };
     }
     await commitSlideFiles(snapshot, slide, input.revision, { text: updated, format: 'mdx', layout });
     return { project: await readProject(snapshot.root), objectId };
@@ -812,8 +823,10 @@ export async function deleteSlideObjects(
     }
     editSource(() => assertParsable(updated, format));
     if (snapshot.storageFormat === 'single-mdx') updated = ensureSlideMarker(updated, input.id, manifestSlideSettings(slide.manifestSlide));
-    const objects = { ...slide.layout.objects };
-    for (const objectId of input.objectIds) delete objects[objectId];
+    const remaining = { ...slide.layout.objects };
+    for (const objectId of input.objectIds) delete remaining[objectId];
+    // A group needs two members; the last one left becomes an ordinary object.
+    const objects = dropLoneGroups(remaining);
     await commitSlideFiles(snapshot, slide, input.revision, { text: updated, layout: { version: 1, objects } });
     return readProject(snapshot.root);
   });
@@ -1787,6 +1800,16 @@ function validateLayout(value: unknown, filename = 'layout'): SlideLayout {
       }
       object.style = style;
     }
+    if (raw.group !== undefined) {
+      if (!isGroupId(raw.group)) {
+        throw new ProjectStoreError(`${filename} object "${id}" has an invalid group. Use letters, digits and hyphens.`);
+      }
+      object.group = raw.group;
+    }
+    if (raw.locked !== undefined) {
+      if (typeof raw.locked !== 'boolean') throw new ProjectStoreError(`${filename} object "${id}" has an invalid locked value.`);
+      if (raw.locked) object.locked = true;
+    }
     layout.objects[id] = object;
   }
   const serialized = serializeLayout(layout);
@@ -2082,6 +2105,8 @@ function serializeLayout(layout: SlideLayout): Buffer {
         Object.entries(value.style).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0),
       );
     }
+    if (value.group !== undefined) object.group = value.group;
+    if (value.locked) object.locked = true;
     objects[id] = object;
   }
   return Buffer.from(`${JSON.stringify({ version: 1, objects }, null, 2)}\n`, 'utf8');
