@@ -61,7 +61,7 @@ test('selects several objects, moves them together, aligns and distributes them'
   }).toBe(true);
 
   // A style change applies to every selected object.
-  await page.getByLabel('Text color').fill('#123456');
+  await page.getByLabel('Text color', { exact: true }).fill('#123456');
   await expect.poll(async () => {
     const objects = await readObjects();
     return ['series', 'summary', 'credit'].every((id) => objects[id].style.color === '#123456');

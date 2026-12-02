@@ -30,6 +30,45 @@ import {
 
 export type Transition = 'none' | 'fade' | 'magic-move' | 'text-only';
 
+/** Master elements that a slide can hide or show. */
+export type MasterElement = 'header' | 'footer' | 'pageNumber' | 'logo';
+
+/** Colors, fonts and base font size of every slide. See docs/theme-master-layout.md. */
+export interface ThemeSettings {
+  preset?: string;
+  background?: string;
+  foreground?: string;
+  accent?: string;
+  muted?: string;
+  fontFamily?: string;
+  headingFontFamily?: string;
+  fontSize?: number;
+}
+
+/** Header, footer, page number and logo shared by every slide. */
+export interface MasterSettings {
+  author?: string;
+  affiliation?: string;
+  date?: string;
+  logo?: string;
+  header?: string;
+  footer?: string;
+  pageNumber?: string;
+}
+
+/** Per-slide settings stored on the manifest entry or the mekurist:slide marker. */
+export interface SlideSettings {
+  transition?: Transition;
+  layout?: string;
+  section?: string;
+  background?: string;
+  hide?: MasterElement[];
+  show?: MasterElement[];
+}
+
+/** A change to slide settings: `null` removes a setting, a missing key keeps it. */
+export type SlideSettingsUpdate = { [Key in keyof SlideSettings]?: SlideSettings[Key] | null };
+
 export interface LayoutObject {
   position?: { x: number; y: number };
   size?: { width: number; height: number };
@@ -49,6 +88,12 @@ export interface Slide {
   source: string;
   revision: string;
   transition?: Transition;
+  /** Layout template name (the `layout` key of the manifest entry or marker). */
+  slideLayout?: string;
+  section?: string;
+  background?: string;
+  hide?: MasterElement[];
+  show?: MasterElement[];
   /** Source format inferred from slides/<id>.md or slides/<id>.mdx. */
   format?: 'md' | 'mdx';
   /** True when ordinary Markdown blocks in an MDX slide are editable on the canvas. */
@@ -62,6 +107,10 @@ export interface Project {
   title: string;
   width: number;
   height: number;
+  theme: ThemeSettings;
+  master: MasterSettings;
+  /** Covers the title, canvas size, theme and master. */
+  settingsRevision: string;
   slides: Slide[];
 }
 
@@ -69,6 +118,11 @@ interface ManifestSlide {
   id: string;
   title: string;
   transition?: Transition;
+  layout?: string;
+  section?: string;
+  background?: string;
+  hide?: MasterElement[];
+  show?: MasterElement[];
   [key: string]: unknown;
 }
 
@@ -127,6 +181,13 @@ export class RevisionConflictError extends ProjectStoreError {
 }
 
 const SAFE_SLIDE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const SLIDE_SETTING_KEYS = ['transition', 'layout', 'section', 'background', 'hide', 'show'] as const;
+const MASTER_ELEMENTS: readonly MasterElement[] = ['header', 'footer', 'pageNumber', 'logo'];
+const THEME_PRESETS = ['default', 'dark', 'paper'];
+const THEME_CSS_KEYS = ['background', 'foreground', 'accent', 'muted', 'fontFamily', 'headingFontFamily'] as const;
+const MASTER_TEXT_KEYS = ['author', 'affiliation', 'date', 'header', 'footer', 'pageNumber'] as const;
+const LAYOUT_NAME = /^[a-z0-9-]+$/u;
+const LINE_BREAK = /[\n\r\v\f\u0085\u2028\u2029]/u;
 const MAX_LAYOUT_BYTES = 2 * 1024 * 1024;
 const UTF8_BOM = Buffer.from('\uFEFF', 'utf8');
 const projectMutationLocks = new Map<string, Promise<void>>();
@@ -173,7 +234,7 @@ export async function saveLayout(
     const positioned = new Set(Object.entries(layout.objects).filter(([, object]) => object.position).map(([id]) => id));
     let source = original.text;
     if (snapshot.storageFormat === 'single-mdx') {
-      source = ensureSlideMarker(source, input.id, current.manifestSlide.transition);
+      source = ensureSlideMarker(source, input.id, manifestSlideSettings(current.manifestSlide));
       source = editSource(() => anchorMarkdownObjects(source, input.id, positioned, 'mdx'));
     } else {
       source = editSource(() => anchorMarkdownObjects(original.text, input.id, positioned, original.format));
@@ -211,36 +272,121 @@ export async function saveSlideTransition(
   input: { id: string; revision: string; transition: Transition },
 ): Promise<Project> {
   if (!isTransition(input.transition)) throw new ProjectStoreError('The slide transition is unsupported.');
+  return saveSlideSettings(projectRoot, { id: input.id, revision: input.revision, settings: { transition: input.transition } });
+}
+
+/**
+ * Change a slide's transition, layout, section, background and master visibility.
+ * A key set to `null` removes the setting; a missing key keeps it.
+ */
+export async function saveSlideSettings(
+  projectRoot: string,
+  input: { id: string; revision: string; settings: SlideSettingsUpdate },
+): Promise<Project> {
+  const update = validateSlideSettingsUpdate(input.settings);
   return withProjectMutationLock(projectRoot, async () => {
     const snapshot = await readProjectSnapshot(projectRoot);
     const slide = snapshot.slides.get(input.id);
     if (!slide || slide.projectSlide.revision !== input.revision) throw new RevisionConflictError();
-    if ((slide.projectSlide.transition ?? 'none') === input.transition) return snapshot.project;
+    const current = manifestSlideSettings(slide.manifestSlide);
+    const next: SlideSettings = { ...current };
+    for (const [key, value] of Object.entries(update) as [keyof SlideSettings, unknown][]) {
+      if (value === null) delete next[key];
+      else (next as Record<string, unknown>)[key] = value;
+    }
+    const normalized = normalizeSlideSettings(next);
+    if (canonicalJson(normalized) === canonicalJson(normalizeSlideSettings(current))) return snapshot.project;
 
     if (snapshot.storageFormat === 'single-mdx') {
-      const updated = ensureSlideMarker(slide.sourceFile.text, input.id, input.transition);
+      const updated = ensureSlideMarker(slide.sourceFile.text, input.id, normalized);
       const bytes = encodeSource(slide.sourceFile, updated);
       await writeSlideSource(snapshot, slide, updated, bytes, input.revision);
     } else {
       const slides = snapshot.manifest.slides.map((candidate) => {
         if (candidate.id !== input.id) return candidate;
-        const next = { ...candidate };
-        if (input.transition === 'none') delete next.transition;
-        else next.transition = input.transition;
-        return next;
-      });
-      const updatedManifest = { ...snapshot.manifest, slides };
-      await atomicWrite(snapshot.manifestPath, serializeManifest(updatedManifest), async () => {
-        const latest = await readProjectSnapshot(snapshot.root);
-        if (!latest.manifestBytes.equals(snapshot.manifestBytes) ||
-            latest.slides.get(input.id)?.projectSlide.revision !== input.revision) {
-          throw new RevisionConflictError();
+        // Assigning an existing key keeps its position; only changed keys are touched.
+        const entry: Record<string, unknown> = { ...candidate };
+        for (const key of Object.keys(update) as (keyof SlideSettings)[]) {
+          if (normalized[key] === undefined) delete entry[key];
+          else entry[key] = normalized[key];
         }
-        await assertSafeDestination(snapshot.root, 'presentation.json', false);
+        return entry as ManifestSlide;
       });
+      await writeManifest(snapshot, { ...snapshot.manifest, slides }, input.id, input.revision);
     }
     return readProject(snapshot.root);
   });
+}
+
+/**
+ * Replace the presentation theme and/or master. A given object replaces the
+ * whole setting, `null` removes it and a missing key keeps it.
+ */
+export async function savePresentationSettings(
+  projectRoot: string,
+  input: { settingsRevision: string; theme?: ThemeSettings | null; master?: MasterSettings | null },
+): Promise<Project> {
+  const theme = input.theme === undefined || input.theme === null ? input.theme : validateTheme(input.theme, 'theme');
+  const master = input.master === undefined || input.master === null ? input.master : validateMaster(input.master, 'master');
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    const { project } = snapshot;
+    if (project.settingsRevision !== input.settingsRevision) {
+      throw new RevisionConflictError('The presentation settings changed on disk. Reload them before saving.');
+    }
+    const changes: { theme?: ThemeSettings; master?: MasterSettings } = {};
+    if (theme !== undefined) changes.theme = theme ?? {};
+    if (master !== undefined) changes.master = master ?? {};
+    const unchanged = (changes.theme === undefined || canonicalJson(changes.theme) === canonicalJson(project.theme)) &&
+      (changes.master === undefined || canonicalJson(changes.master) === canonicalJson(project.master));
+    if (unchanged) return project;
+
+    if (snapshot.storageFormat === 'single-mdx') {
+      const text = snapshot.singleFileText!;
+      const updated = replaceFrontmatterSettings(text, changes);
+      await assertSafeDestination(snapshot.root, 'presentation.mdx', false);
+      await atomicWrite(snapshot.manifestPath, encodeWholeSource(snapshot.manifestBytes, updated), async () => {
+        const latest = await readProjectSnapshot(snapshot.root);
+        if (latest.storageFormat !== 'single-mdx' || !latest.manifestBytes.equals(snapshot.manifestBytes)) {
+          throw new RevisionConflictError('The presentation settings changed on disk. Reload them before saving.');
+        }
+        await assertSafeDestination(snapshot.root, 'presentation.mdx', false);
+      });
+    } else {
+      let manifest = snapshot.manifest;
+      for (const [key, value] of Object.entries(changes)) {
+        manifest = setManifestKey(manifest, key, Object.keys(value).length ? value : undefined);
+      }
+      await writeManifest(snapshot, manifest);
+    }
+    return readProject(snapshot.root);
+  });
+}
+
+/** Rewrite presentation.json if neither it nor the given slide changed since the snapshot. */
+async function writeManifest(snapshot: ProjectSnapshot, manifest: Manifest, slideId?: string, revision?: string): Promise<void> {
+  await assertSafeDestination(snapshot.root, 'presentation.json', false);
+  await atomicWrite(snapshot.manifestPath, serializeManifest(manifest), async () => {
+    const latest = await readProjectSnapshot(snapshot.root);
+    if (latest.storageFormat !== 'split' || !latest.manifestBytes.equals(snapshot.manifestBytes) ||
+        (slideId !== undefined && latest.slides.get(slideId)?.projectSlide.revision !== revision)) {
+      throw new RevisionConflictError();
+    }
+    await assertSafeDestination(snapshot.root, 'presentation.json', false);
+  });
+}
+
+/** Set or remove a top-level manifest key; a new key goes before `slides`. */
+function setManifestKey(manifest: Manifest, key: string, value: unknown): Manifest {
+  const entries = Object.entries(manifest).flatMap(([name, current]): [string, unknown][] => {
+    if (name !== key) return [[name, current]];
+    return value === undefined ? [] : [[name, value]];
+  });
+  if (value !== undefined && !Object.hasOwn(manifest, key)) {
+    const slidesIndex = entries.findIndex(([name]) => name === 'slides');
+    entries.splice(slidesIndex < 0 ? entries.length : slidesIndex, 0, [key, value]);
+  }
+  return Object.fromEntries(entries) as Manifest;
 }
 
 /** Read one editable MDX text block and the revision it came from. */
@@ -277,7 +423,7 @@ export async function saveSlideText(
       ? replaceMarkdownText(sourceFile.text, input.objectId, input.text, sourceFile.format)
       : replaceMdxText(sourceFile.text, input.objectId, input.text, input.runs, editablePluginComponents));
     if (snapshot.storageFormat === 'single-mdx') {
-      updated = ensureSlideMarker(updated, slide.projectSlide.id, slide.manifestSlide.transition);
+      updated = ensureSlideMarker(updated, slide.projectSlide.id, manifestSlideSettings(slide.manifestSlide));
     }
     if (updated === sourceFile.text) return snapshot.project;
 
@@ -338,7 +484,7 @@ export async function insertSlideObject(
 
     let updated = editSource(() => appendSource(text, snippet));
     editSource(() => assertParsable(updated, 'mdx'));
-    if (snapshot.storageFormat === 'single-mdx') updated = ensureSlideMarker(updated, input.id, slide.manifestSlide.transition);
+    if (snapshot.storageFormat === 'single-mdx') updated = ensureSlideMarker(updated, input.id, manifestSlideSettings(slide.manifestSlide));
 
     let layout = slide.layout;
     if (objectId) {
@@ -389,7 +535,7 @@ export async function deleteSlideObjects(
       updated = editSource(() => removeObjectSource(updated, objectId, input.id, format));
     }
     editSource(() => assertParsable(updated, format));
-    if (snapshot.storageFormat === 'single-mdx') updated = ensureSlideMarker(updated, input.id, slide.manifestSlide.transition);
+    if (snapshot.storageFormat === 'single-mdx') updated = ensureSlideMarker(updated, input.id, manifestSlideSettings(slide.manifestSlide));
     const objects = { ...slide.layout.objects };
     for (const objectId of input.objectIds) delete objects[objectId];
     await commitSlideFiles(snapshot, slide, input.revision, { text: updated, layout: { version: 1, objects } });
@@ -434,7 +580,7 @@ export async function restoreSlideContent(
     const format = snapshot.storageFormat === 'single-mdx' ? 'mdx' : input.format ?? slide.sourceFile.format;
     editSource(() => assertParsable(input.source, format));
     let text = input.source;
-    if (snapshot.storageFormat === 'single-mdx') text = ensureSlideMarker(text, input.id, slide.manifestSlide.transition);
+    if (snapshot.storageFormat === 'single-mdx') text = ensureSlideMarker(text, input.id, manifestSlideSettings(slide.manifestSlide));
     await commitSlideFiles(snapshot, slide, input.revision, { text, format, layout });
     return readProject(snapshot.root);
   });
@@ -556,7 +702,14 @@ export interface SlideRecord {
   transition?: Transition;
   source: string;
   format?: 'md' | 'mdx';
+  /** Layout JSON (object positions) from slides/<id>.layout.json. */
   layout: unknown;
+  /** Layout template name, stored as `layout` on the manifest entry or marker. */
+  slideLayout?: string;
+  section?: string;
+  background?: string;
+  hide?: MasterElement[];
+  show?: MasterElement[];
 }
 
 /** Put a deleted slide back at `index` with its original ID, source and layout. */
@@ -571,6 +724,14 @@ export async function restoreSlide(
     throw new ProjectStoreError('The slide record is invalid.');
   }
   if (slide.transition !== undefined && !isTransition(slide.transition)) throw new ProjectStoreError('The slide transition is unsupported.');
+  const settings = normalizeSlideSettings(validateSlideSettings({
+    transition: slide.transition,
+    layout: slide.slideLayout,
+    section: slide.section,
+    background: slide.background,
+    hide: slide.hide,
+    show: slide.show,
+  }, `Slide "${slide.id}"`));
   const layout = validateLayout(slide.layout);
   const layoutBytes = Object.keys(layout.objects).length ? serializeLayout(layout) : undefined;
   return withProjectMutationLock(projectRoot, async () => {
@@ -582,16 +743,13 @@ export async function restoreSlide(
       const insertAt = index === 0
         ? ordered[0]?.sourceFile.container?.start ?? snapshot.singleFileText!.length
         : ordered[index - 1]!.sourceFile.container!.end;
-      const content = ensureSlideMarker(slide.source, slide.id, slide.transition);
+      const content = ensureSlideMarker(slide.source, slide.id, settings);
       editSource(() => assertParsable(content, 'mdx'));
       return insertSingleMdxSection(snapshot, insertAt, content, slide.id, undefined, layoutBytes);
     }
     const format = slide.format ?? 'mdx';
     editSource(() => assertParsable(slide.source, format));
-    const result = await insertSlide(snapshot, {
-      title: slide.title,
-      ...(slide.transition && slide.transition !== 'none' ? { transition: slide.transition } : {}),
-    }, { format, bytes: Buffer.from(slide.source, 'utf8') }, undefined, layoutBytes, undefined, { id: slide.id, index: input.index });
+    const result = await insertSlide(snapshot, { title: slide.title, ...settings }, { format, bytes: Buffer.from(slide.source, 'utf8') }, undefined, layoutBytes, undefined, { id: slide.id, index: input.index });
     return result.project;
   });
 }
@@ -615,7 +773,7 @@ export async function moveSlide(
       const sections = ordered.map((slide) => {
         const { start, end } = slide.sourceFile.container!;
         // Each moved section needs its own marker so its ID survives the move.
-        const section = ensureSlideMarker(text.slice(start, end), slide.projectSlide.id, slide.manifestSlide.transition);
+        const section = ensureSlideMarker(text.slice(start, end), slide.projectSlide.id, manifestSlideSettings(slide.manifestSlide));
         return section.replace(/\s*$/u, '') + lineEnding;
       });
       const [moved] = sections.splice(from, 1);
@@ -818,7 +976,7 @@ async function duplicateSingleMdxSlide(
   const id = randomUUID();
   const title = `Copy of ${original.manifestSlide.title}`;
   let content = editSource(() => replaceMarkdownText(original.sourceFile.text, 'markdown:0', title, 'mdx'));
-  content = ensureSlideMarker(content, id, 'magic-move');
+  content = ensureSlideMarker(content, id, { ...manifestSlideSettings(original.manifestSlide), transition: 'magic-move' });
   const insertAt = original.sourceFile.container!.end;
   const project = await insertSingleMdxSection(snapshot, insertAt, content, id, sourceRevision, original.layoutBytes, original.projectSlide.id);
   return { project, id };
@@ -870,21 +1028,40 @@ async function insertSingleMdxSection(
   }
 }
 
-function ensureSlideMarker(source: string, id: string, transition?: Transition): string {
-  const marker = serializeSlideMarker(id, transition);
+function ensureSlideMarker(source: string, id: string, settings: SlideSettings = {}): string {
+  const marker = serializeSlideMarker(id, settings);
   const lineEnding = source.includes('\r\n') ? '\r\n' : '\n';
-  const existing = /^\{\/\*\s*mekurist:slide\s+id="[^"]+"(?:\s+transition="[^"]+")?\s*\*\/\}/u.exec(source);
+  const existing = /^\{\/\*\s*mekurist:slide(?=\s|\*\/)[\s\S]*?\*\/\}/u.exec(source);
   if (existing) {
     const previous = existing[0];
-    const normalized = readSlideMarker({ type: 'mdxFlowExpression', value: previous.slice(3, -3).trim() });
-    if (normalized?.id === id && normalized.transition === transition) return source;
-    return marker + source.slice(previous.length);
+    let unchanged = false;
+    try {
+      const current = readSlideMarker({ type: 'mdxFlowExpression', value: previous.slice(1, -1) });
+      unchanged = current?.id === id &&
+        canonicalJson(normalizeSlideSettings(markerSlideSettings(current, id))) === canonicalJson(normalizeSlideSettings(settings));
+    } catch {
+      // An invalid marker is replaced with a valid one.
+    }
+    return unchanged ? source : marker + source.slice(previous.length);
   }
   return `${marker}${lineEnding}${lineEnding}${source}`;
 }
 
-function serializeSlideMarker(id: string, transition?: Transition): string {
-  return `{/* mekurist:slide id="${id}"${transition && transition !== 'none' ? ` transition="${transition}"` : ''} */}`;
+/** Write the marker attributes in the documented order: id, transition, layout, section, background, hide, show. */
+function serializeSlideMarker(id: string, settings: SlideSettings = {}): string {
+  const attributes: [string, string][] = [['id', id]];
+  const normalized = normalizeSlideSettings(settings);
+  for (const key of SLIDE_SETTING_KEYS) {
+    const value = normalized[key];
+    if (value === undefined) continue;
+    attributes.push([key, Array.isArray(value) ? value.join(',') : value]);
+  }
+  for (const [name, value] of attributes) {
+    if (/["\r\n\u2028\u2029]|\*\//u.test(value)) {
+      throw new ProjectStoreError(`The slide ${name} cannot contain ", */ or line breaks in presentation.mdx.`);
+    }
+  }
+  return `{/* mekurist:slide ${attributes.map(([name, value]) => `${name}="${value}"`).join(' ')} */}`;
 }
 
 function encodeWholeSource(originalBytes: Buffer, text: string): Buffer {
@@ -953,6 +1130,8 @@ async function readProjectSnapshot(projectRoot: string): Promise<ProjectSnapshot
     return readSingleMdxSnapshot(root);
   }
   const manifest = parseManifest(decodeUtf8(manifestBytes, 'presentation.json'));
+  const theme = manifest.theme == null ? {} : validateTheme(manifest.theme, 'presentation.json theme');
+  const master = manifest.master == null ? {} : validateMaster(manifest.master, 'presentation.json master');
   const projectSlides: Slide[] = [];
   const slides = new Map<string, SnapshotSlide>();
   const ids = new Set<string>();
@@ -1003,6 +1182,7 @@ async function readProjectSnapshot(projectRoot: string): Promise<ProjectSnapshot
       source: sourceFile.text,
       revision: calculateRevision(manifest, manifestSlide, sourceFile, layoutBytes),
       ...(manifestSlide.transition ? { transition: manifestSlide.transition } : {}),
+      ...projectSlideSettings(manifestSlide),
       format: sourceFile.format,
       ...(sourceFile.editableMarkdown ? { editableMarkdown: true } : {}),
       layout,
@@ -1028,6 +1208,9 @@ async function readProjectSnapshot(projectRoot: string): Promise<ProjectSnapshot
       title: manifest.title,
       width: manifest.width,
       height: manifest.height,
+      theme,
+      master,
+      settingsRevision: calculateSettingsRevision(manifest.title, manifest.width, manifest.height, theme, master),
       slides: projectSlides,
     },
     slides,
@@ -1051,6 +1234,8 @@ async function readSingleMdxSnapshot(root: string): Promise<ProjectSnapshot> {
   if (!isPositiveFinite(width) || !isPositiveFinite(height)) {
     throw new ProjectStoreError('presentation.mdx width and height must be positive finite numbers.');
   }
+  const theme = frontmatter.data.theme == null ? {} : validateTheme(frontmatter.data.theme, 'presentation.mdx theme');
+  const master = frontmatter.data.master == null ? {} : validateMaster(yamlDatesToText(frontmatter.data.master), 'presentation.mdx master');
 
   let tree: MdxNode;
   try {
@@ -1091,14 +1276,11 @@ async function readSingleMdxSnapshot(root: string): Promise<ProjectSnapshot> {
       }
     }
     usedIds.add(id);
-    const transition = candidate.marker?.transition;
-    if (transition !== undefined && !isTransition(transition)) {
-      throw new ProjectStoreError(`Slide "${id}" has an unsupported transition.`);
-    }
+    const settings = candidate.marker ? markerSlideSettings(candidate.marker, id) : {};
     return {
       id,
       title: candidate.title,
-      ...(transition ? { transition } : {}),
+      settings,
       start: candidate.start,
       headingStart: candidate.headingStart,
       index: candidate.slideIndex,
@@ -1110,7 +1292,7 @@ async function readSingleMdxSnapshot(root: string): Promise<ProjectSnapshot> {
     title,
     width,
     height,
-    slides: slideInputs.map(({ id, title: slideTitle, transition }) => ({ id, title: slideTitle, ...(transition ? { transition } : {}) })),
+    slides: slideInputs.map(({ id, title: slideTitle, settings }) => ({ id, title: slideTitle, ...settings })),
   };
   const projectSlides: Slide[] = [];
   const slides = new Map<string, SnapshotSlide>();
@@ -1138,6 +1320,7 @@ async function readSingleMdxSnapshot(root: string): Promise<ProjectSnapshot> {
       source: sourceText,
       revision: calculateRevision(manifest, manifestSlide, sourceFile, layoutBytes),
       ...(manifestSlide.transition ? { transition: manifestSlide.transition } : {}),
+      ...projectSlideSettings(manifestSlide),
       format: 'mdx',
       editableMarkdown: true,
       assetRoot: 'project',
@@ -1154,23 +1337,68 @@ async function readSingleMdxSnapshot(root: string): Promise<ProjectSnapshot> {
     manifestBytes: bytes,
     storageFormat: 'single-mdx',
     singleFileText: text,
-    project: { title, width, height, slides: projectSlides },
+    project: {
+      title,
+      width,
+      height,
+      theme,
+      master,
+      settingsRevision: calculateSettingsRevision(title, width, height, theme, master),
+      slides: projectSlides,
+    },
     slides,
   };
 }
 
-function readSlideMarker(node: MdxNode | undefined): { id: string; transition?: string } | undefined {
+interface SlideMarker {
+  id: string;
+  /** Raw attribute values other than id. */
+  attributes: Record<string, string>;
+}
+
+/**
+ * Read a `{/* mekurist:slide id="…" … *\/}` marker. A comment that starts with
+ * `mekurist:slide` but is malformed is an error rather than ordinary MDX.
+ */
+function readSlideMarker(node: MdxNode | undefined): SlideMarker | undefined {
   if (node?.type !== 'mdxFlowExpression' || typeof node.value !== 'string') return undefined;
-  const match = /^\/\*\s*mekurist:slide\s+id="([^"]+)"(?:\s+transition="([^"]+)")?\s*\*\/$/u.exec(node.value.trim());
-  return match ? { id: match[1]!, ...(match[2] ? { transition: match[2] } : {}) } : undefined;
+  const match = /^\/\*\s*mekurist:slide(?=\s|\*\/)([\s\S]*?)\*\/$/u.exec(node.value.trim());
+  if (!match) return undefined;
+  const body = match[1]!.trimEnd();
+  if (!/^(?:\s+[A-Za-z]+="[^"\r\n\u2028\u2029]*")*$/u.test(body)) {
+    throw new ProjectStoreError('A mekurist:slide marker is malformed. Use name="value" attributes without line breaks.');
+  }
+  const attributes: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const [, name, value] of body.matchAll(/([A-Za-z]+)="([^"]*)"/gu)) {
+    if (name !== 'id' && !(SLIDE_SETTING_KEYS as readonly string[]).includes(name!)) {
+      throw new ProjectStoreError(`A mekurist:slide marker has an unknown attribute "${name}".`);
+    }
+    if (Object.hasOwn(attributes, name!)) throw new ProjectStoreError(`A mekurist:slide marker repeats the attribute "${name}".`);
+    attributes[name!] = value!;
+  }
+  const id = attributes.id;
+  if (!id) throw new ProjectStoreError('A mekurist:slide marker needs an id.');
+  delete attributes.id;
+  return { id, attributes };
+}
+
+/** Convert marker attributes to validated slide settings; hide and show are comma separated. */
+function markerSlideSettings(marker: SlideMarker, id: string): SlideSettings {
+  const raw: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(marker.attributes)) {
+    raw[name] = name === 'hide' || name === 'show'
+      ? value.split(',').map((item) => item.trim()).filter(Boolean)
+      : value;
+  }
+  return validateSlideSettings(raw, `Slide "${id}"`);
 }
 
 function slideMetadataBeforeHeading(
   children: MdxNode[],
   headingIndex: number,
   headingStart: number,
-): { marker?: { id: string; transition?: string }; start: number } {
-  let marker: { id: string; transition?: string } | undefined;
+): { marker?: SlideMarker; start: number } {
+  let marker: SlideMarker | undefined;
   let start = headingStart;
   for (let index = headingIndex - 1; index >= 0; index--) {
     const node = children[index]!;
@@ -1223,9 +1451,7 @@ function parseManifest(text: string): Manifest {
     if (typeof slide.title !== 'string') {
       throw new ProjectStoreError(`Slide "${slide.id}" must have a string title.`);
     }
-    if (slide.transition !== undefined && !isTransition(slide.transition)) {
-      throw new ProjectStoreError(`Slide "${slide.id}" has an unsupported transition.`);
-    }
+    validateSlideSettings(slide, `Slide "${slide.id}"`);
     return slide as ManifestSlide;
   });
   return { ...value, slides } as unknown as Manifest;
@@ -1311,7 +1537,249 @@ function calculateRevision(
   add('source', source.bytes);
   add('layout-presence', layoutBytes ? 'present' : 'absent');
   if (layoutBytes) add('layout', layoutBytes);
+  // Added only when set, so a slide without settings keeps its earlier revision.
+  const settings = normalizeSlideSettings(manifestSlideSettings(slide));
+  delete settings.transition;
+  if (Object.keys(settings).length) add('settings', canonicalJson(settings));
   return `sha256:${hash.digest('hex')}`;
+}
+
+function calculateSettingsRevision(
+  title: string,
+  width: number,
+  height: number,
+  theme: ThemeSettings,
+  master: MasterSettings,
+): string {
+  const digest = createHash('sha256').update(canonicalJson({ title, width, height, theme, master })).digest('hex');
+  return `sha256:${digest}`;
+}
+
+/** JSON with object keys sorted at every level. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value instanceof Date) return JSON.stringify(Number.isNaN(value.getTime()) ? null : value.toISOString());
+  if (isRecord(value)) {
+    const keys = Object.keys(value).filter((key) => value[key] !== undefined).sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/** Validate the settings fields of a manifest entry or marker. Other keys are ignored; null means absent. */
+function validateSlideSettings(raw: Record<string, unknown>, label: string): SlideSettings {
+  const settings: SlideSettings = {};
+  const { transition, layout, section, background, hide, show } = raw;
+  if (transition != null) {
+    if (!isTransition(transition)) throw new ProjectStoreError(`${label} has an unsupported transition.`);
+    settings.transition = transition;
+  }
+  if (layout != null) {
+    if (typeof layout !== 'string' || !LAYOUT_NAME.test(layout)) {
+      throw new ProjectStoreError(`${label} layout must use lowercase letters, digits and hyphens.`);
+    }
+    settings.layout = layout;
+  }
+  if (section != null) settings.section = validateText(section, `${label} section`);
+  if (background != null) settings.background = validateCssValue(background, `${label} background`);
+  for (const [key, value] of [['hide', hide], ['show', show]] as const) {
+    if (value == null) continue;
+    if (!Array.isArray(value) || !value.every((item) => (MASTER_ELEMENTS as readonly unknown[]).includes(item)) ||
+        new Set(value).size !== value.length) {
+      throw new ProjectStoreError(`${label} ${key} must list distinct master elements: ${MASTER_ELEMENTS.join(', ')}.`);
+    }
+    settings[key] = [...value] as MasterElement[];
+  }
+  return settings;
+}
+
+/** Validate a slide settings change: each key is a value to set or `null` to remove. */
+function validateSlideSettingsUpdate(value: unknown): SlideSettingsUpdate {
+  if (!isRecord(value)) throw new ProjectStoreError('Slide settings must be an object.');
+  const update: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    if (!(SLIDE_SETTING_KEYS as readonly string[]).includes(key)) throw new ProjectStoreError(`Unknown slide setting "${key}".`);
+    if (value[key] === undefined) continue;
+    if (value[key] === null) {
+      update[key] = null;
+      continue;
+    }
+    const validated = validateSlideSettings({ [key]: value[key] }, 'The slide');
+    update[key] = validated[key as keyof SlideSettings];
+  }
+  return update as SlideSettingsUpdate;
+}
+
+/** Drop `transition: none` and empty lists, and order the keys as they are written. */
+function normalizeSlideSettings(settings: SlideSettings): SlideSettings {
+  const normalized: SlideSettings = {};
+  if (settings.transition && settings.transition !== 'none') normalized.transition = settings.transition;
+  if (settings.layout !== undefined) normalized.layout = settings.layout;
+  if (settings.section !== undefined) normalized.section = settings.section;
+  if (settings.background !== undefined) normalized.background = settings.background;
+  if (settings.hide?.length) normalized.hide = [...settings.hide];
+  if (settings.show?.length) normalized.show = [...settings.show];
+  return normalized;
+}
+
+function manifestSlideSettings(slide: ManifestSlide): SlideSettings {
+  return validateSlideSettings(slide, `Slide "${slide.id}"`);
+}
+
+/** The settings fields of a project slide, each only when set (transition is handled separately). */
+function projectSlideSettings(slide: ManifestSlide): Pick<Slide, 'slideLayout' | 'section' | 'background' | 'hide' | 'show'> {
+  const { layout, section, background, hide, show } = normalizeSlideSettings(manifestSlideSettings(slide));
+  return {
+    ...(layout !== undefined ? { slideLayout: layout } : {}),
+    ...(section !== undefined ? { section } : {}),
+    ...(background !== undefined ? { background } : {}),
+    ...(hide ? { hide } : {}),
+    ...(show ? { show } : {}),
+  };
+}
+
+function validateTheme(value: unknown, label: string): ThemeSettings {
+  if (!isRecord(value)) throw new ProjectStoreError(`${label} must be an object.`);
+  for (const key of Object.keys(value)) {
+    if (key !== 'preset' && key !== 'fontSize' && !(THEME_CSS_KEYS as readonly string[]).includes(key)) {
+      throw new ProjectStoreError(`${label} has an unknown field "${key}".`);
+    }
+  }
+  const theme: ThemeSettings = {};
+  if (value.preset !== undefined) {
+    if (typeof value.preset !== 'string' || !THEME_PRESETS.includes(value.preset)) {
+      throw new ProjectStoreError(`${label} preset must be one of ${THEME_PRESETS.join(', ')}.`);
+    }
+    theme.preset = value.preset;
+  }
+  for (const key of THEME_CSS_KEYS) {
+    if (value[key] !== undefined) theme[key] = validateCssValue(value[key], `${label} ${key}`);
+  }
+  if (value.fontSize !== undefined) {
+    if (!isFiniteNumber(value.fontSize) || value.fontSize < 8 || value.fontSize > 200) {
+      throw new ProjectStoreError(`${label} fontSize must be a number from 8 to 200.`);
+    }
+    theme.fontSize = value.fontSize;
+  }
+  return theme;
+}
+
+function validateMaster(value: unknown, label: string): MasterSettings {
+  if (!isRecord(value)) throw new ProjectStoreError(`${label} must be an object.`);
+  for (const key of Object.keys(value)) {
+    if (key !== 'logo' && !(MASTER_TEXT_KEYS as readonly string[]).includes(key)) {
+      throw new ProjectStoreError(`${label} has an unknown field "${key}".`);
+    }
+  }
+  const master: MasterSettings = {};
+  for (const key of MASTER_TEXT_KEYS) {
+    if (value[key] !== undefined) master[key] = validateText(value[key], `${label} ${key}`);
+  }
+  if (value.logo !== undefined) {
+    if (typeof value.logo !== 'string' || (value.logo !== '' && !ASSET_PATH.test(value.logo))) {
+      throw new ProjectStoreError(`${label} logo must be an asset path under public/, such as assets/images/logo.svg.`);
+    }
+    master.logo = value.logo;
+  }
+  return master;
+}
+
+/** YAML turns an unquoted 2026-12-03 into a Date; read it back as the text that was written. */
+function yamlDatesToText(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, field]) => {
+    if (!(field instanceof Date) || Number.isNaN(field.getTime())) return [key, field];
+    const iso = field.toISOString();
+    return [key, iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso];
+  }));
+}
+
+/** One line of text of at most 300 characters. */
+function validateText(value: unknown, label: string): string {
+  if (typeof value !== 'string' || [...value].length > 300 || LINE_BREAK.test(value) || value.includes('\0')) {
+    throw new ProjectStoreError(`${label} must be text of at most 300 characters without line breaks.`);
+  }
+  return value;
+}
+
+/** A CSS color or font list that is safe to place in a custom property. */
+function validateCssValue(value: unknown, label: string): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > 200 || /[;{}<>"\0-\x1f\x7f]|\/\*|\*\//u.test(value)) {
+    throw new ProjectStoreError(`${label} must be at most 200 characters without ; { } < > " /* */ or line breaks.`);
+  }
+  return value;
+}
+
+/**
+ * Replace `theme` and/or `master` in the presentation.mdx frontmatter. Other
+ * keys keep their YAML text and everything after the frontmatter keeps its bytes.
+ */
+function replaceFrontmatterSettings(text: string, changes: { theme?: ThemeSettings; master?: MasterSettings }): string {
+  const lineEnding = text.includes('\r\n') ? '\r\n' : '\n';
+  // gray-matter's YAML engine (js-yaml) is not in its type declarations.
+  const yamlEngine = (matter as unknown as { engines: { yaml: { parse(input: string): unknown; stringify(data: object): string } } }).engines.yaml;
+  let yaml = '';
+  let body = text;
+  let hadBlock = false;
+  if (text.startsWith('---') && text[3] !== '-') {
+    const firstLineEnd = text.search(/\r?\n/u);
+    const language = text.slice(3, firstLineEnd < 0 ? text.length : firstLineEnd).trim();
+    if (language && language !== 'yaml') throw new ProjectStoreError('Only YAML frontmatter in presentation.mdx can be edited.');
+    if (firstLineEnd < 0) throw new ProjectStoreError('presentation.mdx frontmatter is not closed.');
+    const yamlStart = text.indexOf('\n', firstLineEnd) + 1;
+    const close = text.indexOf('\n---', yamlStart - 1);
+    if (close < 0) throw new ProjectStoreError('presentation.mdx frontmatter is not closed.');
+    yaml = text.slice(yamlStart, close + 1).replace(/\r\n/gu, '\n');
+    let end = close + 4;
+    if (text[end] === '\r') end++;
+    if (text[end] === '\n') end++;
+    body = text.slice(end);
+    hadBlock = true;
+  }
+  const parse = (source: string): Record<string, unknown> => {
+    const data = source.trim() ? yamlEngine.parse(source) : {};
+    if (data == null) return {};
+    if (!isRecord(data)) throw new ProjectStoreError('presentation.mdx frontmatter must be a YAML mapping.');
+    return data;
+  };
+  const original = parse(yaml);
+  const expected: Record<string, unknown> = { ...original };
+  let edited = yaml;
+  for (const [key, value] of Object.entries(changes)) {
+    const keep = Object.keys(value).length > 0;
+    if (keep) expected[key] = value;
+    else delete expected[key];
+    edited = replaceTopLevelYamlKey(edited, key, keep ? yamlEngine.stringify({ [key]: value }) : '');
+  }
+  // The textual edit keeps comments and formatting; fall back to a full rewrite if it misread the YAML.
+  let verified = false;
+  try {
+    verified = canonicalJson(parse(edited)) === canonicalJson(expected);
+  } catch {
+    verified = false;
+  }
+  if (!verified) edited = Object.keys(expected).length ? yamlEngine.stringify(expected) : '';
+  if (!edited.trim() && !Object.keys(expected).length) {
+    return hadBlock ? body : text;
+  }
+  const block = `---\n${edited.endsWith('\n') ? edited : `${edited}\n`}---\n`.replace(/\n/gu, lineEnding);
+  return hadBlock ? block + body : block + lineEnding + text;
+}
+
+/** Replace the lines of one top-level key in block-style YAML, or append them. */
+function replaceTopLevelYamlKey(yaml: string, key: string, replacement: string): string {
+  const lines = yaml.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  const keyLine = new RegExp(`^(?:${key}|"${key}"|'${key}')[ \\t]*:(?:[ \\t]|$)`, 'u');
+  const start = lines.findIndex((line) => keyLine.test(line));
+  const replacementLines = replacement ? replacement.replace(/\n$/u, '').split('\n') : [];
+  if (start < 0) return [...lines, ...replacementLines].map((line) => `${line}\n`).join('');
+  let end = start + 1;
+  while (end < lines.length && (lines[end] === '' || /^[ \t#]/u.test(lines[end]!) || /^(?:-[ \t]|-$)/u.test(lines[end]!))) end++;
+  // Trailing blank or comment lines belong to whatever follows.
+  while (end > start + 1 && (lines[end - 1]!.trim() === '' || lines[end - 1]!.startsWith('#'))) end--;
+  lines.splice(start, end - start, ...replacementLines);
+  return lines.map((line) => `${line}\n`).join('');
 }
 
 function serializeLayout(layout: SlideLayout): Buffer {

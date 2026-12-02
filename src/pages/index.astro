@@ -237,6 +237,41 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 								</select>
 								<p class="slide-info-copy">Shared text only matches reused text IDs or near-identical Markdown text.</p>
 							</div>
+							<div class="style-section design-section" id="slide-design">
+								<label class="property-label" for="slide-layout">Layout</label>
+								<div class="style-row"><select class="style-select" id="slide-layout" aria-label="Slide layout"></select></div>
+								<label class="text-field"><span>Section</span><input id="slide-section" type="text" maxlength="300" placeholder="Continues the previous section" aria-label="Section name" /></label>
+								<label class="color-field"><span>Background</span><input id="slide-background" type="color" aria-label="Slide background" /><output id="slide-background-value"></output><button type="button" class="clear-style" id="clear-slide-background" aria-label="Use theme background" title="Use theme background">×</button></label>
+								<div class="property-label master-label"><span>Master elements</span></div>
+								<div class="segmented arrange-row" role="group" aria-label="Master elements on this slide">
+									<button type="button" class="segment" data-master-toggle="header" aria-pressed="false">Header</button>
+									<button type="button" class="segment" data-master-toggle="footer" aria-pressed="false">Footer</button>
+									<button type="button" class="segment" data-master-toggle="pageNumber" aria-pressed="false">Page</button>
+									<button type="button" class="segment" data-master-toggle="logo" aria-pressed="false">Logo</button>
+								</div>
+								<p class="slide-info-copy" id="master-toggle-hint">Set up master elements under Presentation.</p>
+							</div>
+							<div class="section-title presentation-title"><span>Presentation</span><span class="object-kind">ALL SLIDES</span></div>
+							<div class="style-section design-section" id="presentation-design">
+								<label class="property-label" for="theme-preset">Theme</label>
+								<div class="style-row"><select class="style-select" id="theme-preset" aria-label="Theme"></select></div>
+								<label class="color-field"><span>Background</span><input id="theme-background" type="color" aria-label="Theme background" data-theme-field="background" /><output></output></label>
+								<label class="color-field"><span>Text</span><input id="theme-foreground" type="color" aria-label="Theme text color" data-theme-field="foreground" /><output></output></label>
+								<label class="color-field"><span>Accent</span><input id="theme-accent" type="color" aria-label="Theme accent color" data-theme-field="accent" /><output></output></label>
+								<div class="style-row"><select class="style-select" id="theme-font" aria-label="Body font" data-theme-font="fontFamily"></select></div>
+								<div class="style-row"><select class="style-select" id="theme-heading-font" aria-label="Heading font" data-theme-font="headingFontFamily"></select></div>
+								<div class="field-grid"><label class="number-field"><span>PX</span><input id="theme-font-size" type="number" min="8" max="200" step="1" aria-label="Base font size" /></label><button type="button" class="segment toggle-button" id="reset-theme">Reset theme</button></div>
+								<div class="property-label master-label"><span>Master</span></div>
+								<label class="text-field"><span>Header</span><input type="text" maxlength="300" data-master-field="header" aria-label="Header text" placeholder="{title} — {section}" /></label>
+								<label class="text-field"><span>Footer</span><input type="text" maxlength="300" data-master-field="footer" aria-label="Footer text" placeholder="{author} · {affiliation}" /></label>
+								<label class="text-field"><span>Page</span><input type="text" maxlength="300" data-master-field="pageNumber" aria-label="Page number format" placeholder="{page} / {total}" /></label>
+								<label class="text-field"><span>Author</span><input type="text" maxlength="300" data-master-field="author" aria-label="Author" /></label>
+								<label class="text-field"><span>Affiliation</span><input type="text" maxlength="300" data-master-field="affiliation" aria-label="Affiliation" /></label>
+								<label class="text-field"><span>Date</span><input type="text" maxlength="300" data-master-field="date" aria-label="Date" /></label>
+								<div class="color-field logo-field"><span>Logo</span><output id="master-logo-value">None</output><button type="button" class="segment toggle-button" id="choose-logo">Choose…</button><button type="button" class="clear-style" id="clear-logo" aria-label="Remove logo" title="Remove logo">×</button></div>
+								<input id="logo-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml" hidden />
+								<p class="slide-info-copy">{'Placeholders: {title} {slide} {section} {author} {affiliation} {date} {page} {total}'}</p>
+							</div>
 						</div>
 					</div>
 				</aside>

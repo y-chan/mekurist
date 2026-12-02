@@ -350,6 +350,19 @@ button { color: inherit; }
 .color-field output { min-width: 0; flex: 1; overflow: hidden; color: var(--ui-text-secondary); font-family: var(--ui-font-mono); font-size: var(--ui-font-size-sm); text-overflow: ellipsis; white-space: nowrap; }
 .clear-style { width: 24px; height: 24px; flex: 0 0 auto; padding: 0; border: 0; border-radius: var(--ui-radius-sm); background: transparent; color: var(--ui-text-faint); font-size: var(--ui-font-size-2xl); line-height: 1; cursor: pointer; }
 .clear-style:hover { background: var(--ui-surface-hover); color: var(--ui-text); }
+.design-section { margin: 18px 0 4px; }
+.design-section .property-label { padding: 0 18px 8px; }
+.design-section .style-row + .color-field { margin-top: 9px; }
+.master-label { margin-top: 16px; }
+.presentation-title { margin-top: 14px; border-top: 1px solid var(--ui-border); }
+.presentation-title + .design-section { margin-top: 0; border-top: 0; }
+.text-field { height: 33px; display: flex; align-items: center; gap: 8px; margin: 9px 17px 0; padding: 0 8px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-sm); background: var(--ui-field); }
+.text-field:focus-within { border-color: var(--ui-accent-border); box-shadow: 0 0 0 2px var(--ui-focus-ring); }
+.text-field > span { width: 64px; flex: 0 0 auto; color: var(--ui-text-muted); font-size: var(--ui-font-size-sm); }
+.text-field input { min-width: 0; flex: 1; padding: 0; border: 0; outline: none; background: transparent; color: var(--ui-text-secondary); font-size: var(--ui-font-size-md); }
+.text-field input::placeholder { color: var(--ui-text-faint); }
+.logo-field .toggle-button { height: 24px; flex: 0 0 auto; padding: 0 8px; }
+.design-section .color-field > span { width: 64px; }
 .inspector-note { display: flex; gap: 8px; margin: 22px 17px 18px; padding: 10px; border-radius: var(--ui-radius-sm); background: var(--ui-surface-subtle); color: var(--ui-text-muted); font-size: var(--ui-font-size-xs); line-height: 1.45; }
 .note-mark { color: var(--ui-accent); font-size: var(--ui-font-size-xl); }
 .slide-properties { margin-top: 13px; }

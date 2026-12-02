@@ -35,6 +35,7 @@
 .slide-canvas h5,
 .slide-canvas h6 {
 	margin: 0 0 0.55em;
+	font-family: var(--slide-heading-font-family, var(--slide-font-family, inherit));
 	font-weight: 720;
 	line-height: 1.08;
 	letter-spacing: -0.035em;
@@ -50,10 +51,10 @@
 .slide-canvas blockquote {
 	margin: 0.5em 0;
 	padding: 0.1em 0 0.1em 0.8em;
-	border-left: 4px solid #94a3b8;
-	color: #475569;
+	border-left: 4px solid var(--slide-accent, #2563eb);
+	color: var(--slide-muted, #475569);
 }
-.slide-canvas a { color: #2563eb; text-decoration-thickness: 0.08em; text-underline-offset: 0.14em; }
+.slide-canvas a { color: var(--slide-accent, #2563eb); text-decoration-thickness: 0.08em; text-underline-offset: 0.14em; }
 .slide-canvas img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .slide-canvas pre {
 	margin: 0.55em 0;
@@ -66,13 +67,153 @@
 	white-space: pre-wrap;
 }
 .slide-canvas code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
-.slide-canvas :not(pre) > code { padding: 0.1em 0.3em; border-radius: 4px; background: #eef2f7; font-size: 0.82em; }
+.slide-canvas :not(pre) > code { padding: 0.1em 0.3em; border-radius: 4px; background: color-mix(in srgb, var(--slide-foreground, #172033) 8%, transparent); font-size: 0.82em; }
 .slide-canvas table { width: 100%; border-collapse: collapse; font-size: 0.75em; }
 .slide-canvas th,
-.slide-canvas td { padding: 0.45em 0.65em; border: 1px solid #cbd5e1; text-align: left; }
-.slide-canvas th { background: #f1f5f9; font-weight: 700; }
-.slide-canvas hr { border: 0; border-top: 2px solid #cbd5e1; margin: 1em 0; }
+.slide-canvas td { padding: 0.45em 0.65em; border: 1px solid color-mix(in srgb, var(--slide-muted, #475569) 30%, transparent); text-align: left; }
+.slide-canvas th { background: color-mix(in srgb, var(--slide-foreground, #172033) 5%, transparent); font-weight: 700; }
+.slide-canvas hr { border: 0; border-top: 2px solid var(--slide-accent, #2563eb); margin: 1em 0; }
 
 .slide-canvas [data-object-id] {
 	transform-origin: center;
+}
+
+/* Layouts: .slide-content[data-layout] arranges the Markdown and MDX content. Unknown names keep the default flow. */
+
+.slide-content[data-layout="title"],
+.slide-content[data-layout="section"],
+.slide-content[data-layout="image"] {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+}
+
+/* The first heading is the one that no earlier sibling heading precedes. */
+.slide-content[data-layout="title"] > :is(h1, h2, h3, h4, h5, h6):not(:is(h1, h2, h3, h4, h5, h6) ~ *) {
+	margin-bottom: 0.35em;
+	font-size: 2.9em;
+}
+.slide-content[data-layout="title"] > :is(h1, h2, h3, h4, h5, h6) ~ * {
+	color: var(--slide-muted, #475569);
+	font-size: 1.15em;
+}
+
+.slide-content[data-layout="section"] {
+	align-items: center;
+	text-align: center;
+}
+.slide-content[data-layout="section"] > :is(h1, h2, h3, h4, h5, h6):not(:is(h1, h2, h3, h4, h5, h6) ~ *) {
+	margin-bottom: 0.5em;
+	padding-bottom: 0.3em;
+	border-bottom: 0.12em solid var(--slide-accent, #2563eb);
+	font-size: 2.6em;
+}
+.slide-content[data-layout="section"] > :is(h1, h2, h3, h4, h5, h6) ~ * {
+	color: var(--slide-muted, #475569);
+}
+
+.slide-content[data-layout="two-column"] {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	align-content: start;
+	align-items: start;
+	column-gap: 1.6em;
+}
+.slide-content[data-layout="two-column"] > :is(h1, h2, h3, h4, h5, h6):not(:is(h1, h2, h3, h4, h5, h6) ~ *) {
+	grid-column: 1 / -1;
+}
+
+.slide-content[data-layout="image"] {
+	align-items: center;
+	text-align: center;
+}
+/*
+ * Images in document flow shrink to the space the other blocks leave inside the padding box.
+ * Positioned objects (inline position:absolute from the layout file) keep their saved size.
+ */
+.slide-content[data-layout="image"] > :not([style*="position:absolute"]) {
+	flex: none;
+	max-width: 100%;
+}
+.slide-content[data-layout="image"] > :has(img:not([style*="position:absolute"])),
+.slide-content[data-layout="image"] > img:not([style*="position:absolute"]) {
+	flex: 0 1 auto;
+	min-height: 0;
+}
+.slide-content[data-layout="image"] > :has(img:not([style*="position:absolute"])) {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.slide-content[data-layout="image"] img:not([style*="position:absolute"]) {
+	min-width: 0;
+	min-height: 0;
+	max-width: 100%;
+	max-height: 100%;
+	object-fit: contain;
+}
+
+.slide-content[data-layout="blank"] {
+	padding: 0;
+}
+
+/* Master elements: drawn over every slide, never selectable, and never moving the content. */
+
+.slide-master {
+	position: absolute;
+	inset: 0;
+	z-index: 2147483647;
+	pointer-events: none;
+	color: var(--slide-muted, #475569);
+	font-size: 0.55em;
+	line-height: 1.3;
+}
+
+.slide-master-header,
+.slide-master-footer {
+	position: absolute;
+	right: 88px;
+	left: 88px;
+}
+
+.slide-master-header {
+	top: 28px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.slide-master:has(.slide-master-logo) .slide-master-header {
+	right: 176px;
+}
+
+.slide-master-footer {
+	bottom: 24px;
+	display: flex;
+	align-items: baseline;
+	gap: 1em;
+}
+
+.slide-master-footer-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.slide-master-page {
+	flex: none;
+	margin-left: auto;
+	font-variant-numeric: tabular-nums;
+}
+
+.slide-canvas .slide-master-logo {
+	position: absolute;
+	top: 20px;
+	right: 32px;
+	width: auto;
+	max-width: 128px;
+	height: 40px;
+	object-fit: contain;
+	object-position: right center;
 }

@@ -2,7 +2,10 @@ import 'katex/dist/katex.min.css';
 import '../styles/tokens.css';
 import '../styles/slides.css';
 import '../styles/editor.css';
-import type { LayoutObject, Project, Slide, SlideLayout as Layout, Transition } from '../../packages/core/project';
+import type {
+	LayoutObject, MasterElement, MasterSettings, Project, Slide, SlideLayout as Layout, SlideSettings, ThemeSettings, Transition,
+} from '../../packages/core/project';
+import { resolveTheme, slideLayouts, themePresets } from '../../packages/renderer/design';
 import type { InlineTextRun } from '../../packages/core/text-format';
 import { attachCanvasPan } from './canvas-pan';
 import { createContextMenu, type ContextMenuEntry } from './context-menu';
@@ -294,7 +297,9 @@ slideList.addEventListener('drop', (event) => {
 });
 
 async function renderThumbnail(slide: Slide, preview: HTMLElement, target: HTMLElement) {
-	const key = `${slide.id}@${slide.revision}`;
+	// Theme, master and page numbers also change a slide's picture.
+	const index = project?.slides.findIndex((candidate) => candidate.id === slide.id) ?? -1;
+	const key = `${slide.id}@${slide.revision}@${project?.settingsRevision}@${index}/${project?.slides.length}`;
 	try {
 		let html = thumbnailHtml.get(key);
 		if (!html) {
@@ -398,16 +403,24 @@ async function refreshProject() {
 		const latest = await fetchProject();
 		if (textEdit || project !== previous || [...slideStates.values()].some((state) => state.saving)) return;
 		if (project && latest.title === project.title && latest.width === project.width && latest.height === project.height &&
+			latest.settingsRevision === project.settingsRevision &&
 			latest.slides.length === project.slides.length && latest.slides.every((slide, index) =>
 				slide.id === project?.slides[index].id && slide.revision === project.slides[index].revision)) return;
 		const oldCurrentRevision = currentState()?.revision;
+		const oldSettingsRevision = project?.settingsRevision;
+		const oldPosition = project?.slides.findIndex((slide) => slide.id === currentId);
+		const oldCount = project?.slides.length;
 		const previousRevisions = new Map([...slideStates].map(([id, state]) => [id, state.revision]));
 		installProject(latest);
 		for (const [id, revision] of previousRevisions) {
 			if (slideStates.get(id)?.revision !== revision) dropHistory(id);
 		}
+		if (latest.settingsRevision !== oldSettingsRevision) dropHistory(PRESENTATION_HISTORY);
 		const newState = currentState();
-		if (newState && newState.revision !== oldCurrentRevision && !newState.conflict) await renderActiveSlide();
+		const pictureChanged = latest.settingsRevision !== oldSettingsRevision || oldCount !== latest.slides.length ||
+			oldPosition !== latest.slides.findIndex((slide) => slide.id === currentId);
+		if (newState && (newState.revision !== oldCurrentRevision || pictureChanged) && !newState.conflict) await renderActiveSlide();
+		else updateDesignInspector();
 	} catch (error) {
 		if (!project) showStageError(error instanceof Error ? error.message : 'Unable to connect to the local editor.');
 	}
@@ -1236,6 +1249,7 @@ function updateSelectionInspector() {
 	slideProperties.hidden = hasSelection;
 	slideTransitionSelect.value = currentSlide()?.transition ?? 'none';
 	slideTransitionSelect.disabled = !currentSlide() || Boolean(currentState()?.conflict || currentState()?.saving);
+	if (!hasSelection) updateDesignInspector();
 	if (!selected || !hasSelection) {
 		selectedObjectId = '';
 		viewport.querySelector('.editor-selection-overlay')?.remove();
@@ -2082,11 +2096,16 @@ async function duplicateSelectedObject() {
 }
 
 type SlideSnapshot = { source: string; layout: Layout; format?: 'md' | 'mdx' };
-type SlideRecord = { id: string; title: string; transition?: Transition; source: string; format?: 'md' | 'mdx'; layout: Layout };
+type SlideRecord = {
+	id: string; title: string; transition?: Transition; source: string; format?: 'md' | 'mdx'; layout: Layout;
+	slideLayout?: string; section?: string; background?: string; hide?: MasterElement[]; show?: MasterElement[];
+};
 type HistoryEntry =
 	| { kind: 'layout'; label: string; slideId: string; before: Layout; after: Layout }
 	| { kind: 'slide-insert' | 'slide-delete'; label: string; slideId: string; record: SlideRecord; index: number }
 	| { kind: 'slide-move'; label: string; slideId: string; from: number; to: number }
+	| { kind: 'slide-settings'; label: string; slideId: string; before: SlideSettingsPatch; after: SlideSettingsPatch }
+	| { kind: 'presentation'; label: string; slideId: string; before: PresentationPatch; after: PresentationPatch }
 	| {
 		kind: 'source'; label: string; slideId: string;
 		before: SlideSnapshot; after: SlideSnapshot; beforeRevision: string; afterRevision: string;
@@ -2172,6 +2191,24 @@ async function stepHistory(direction: 'undo' | 'redo') {
 }
 
 async function applyHistory(entry: HistoryEntry, direction: 'undo' | 'redo'): Promise<boolean> {
+	if (entry.kind === 'presentation') {
+		const [from, to] = direction === 'undo' ? [entry.after, entry.before] : [entry.before, entry.after];
+		if (!project || canonicalJson(presentationPatchOf(project, from)) !== canonicalJson(from)) {
+			showToast('The presentation settings changed since then.');
+			return false;
+		}
+		return savePresentationSettings(to, entry.label, false);
+	}
+	if (entry.kind === 'slide-settings') {
+		const [from, to] = direction === 'undo' ? [entry.after, entry.before] : [entry.before, entry.after];
+		const state = slideStates.get(entry.slideId);
+		if (!state || canonicalJson(slideSettingsPatchOf(state.slide, from)) !== canonicalJson(from)) {
+			showToast('That slide changed since then.');
+			return false;
+		}
+		if (currentId !== entry.slideId) await selectSlide(entry.slideId);
+		return saveSlideSettings(to, entry.label, false);
+	}
 	if (entry.kind === 'slide-move') {
 		const [from, to] = direction === 'undo' ? [entry.to, entry.from] : [entry.from, entry.to];
 		if (project?.slides.findIndex((slide) => slide.id === entry.slideId) !== from) {
@@ -2245,6 +2282,11 @@ function slideRecord(state: SlideState): SlideRecord {
 		source: slide.source,
 		...(slide.format ? { format: slide.format } : {}),
 		layout: clone(state.draft),
+		...(slide.slideLayout ? { slideLayout: slide.slideLayout } : {}),
+		...(slide.section ? { section: slide.section } : {}),
+		...(slide.background ? { background: slide.background } : {}),
+		...(slide.hide?.length ? { hide: [...slide.hide] } : {}),
+		...(slide.show?.length ? { show: [...slide.show] } : {}),
 	};
 }
 
@@ -2330,6 +2372,277 @@ async function moveSlideTo(slideId: string, toIndex: number, record = true): Pro
 function moveSlideBy(slideId: string, step: -1 | 1) {
 	const index = project?.slides.findIndex((slide) => slide.id === slideId) ?? -1;
 	if (index >= 0) void moveSlideTo(slideId, index + step);
+}
+
+// ---------------------------------------------------------------------------
+// Slide and presentation design: layout, section, background, master, theme
+
+type SlideSettingsPatch = { [Key in keyof SlideSettings]?: SlideSettings[Key] | null };
+type PresentationPatch = { theme?: ThemeSettings | null; master?: MasterSettings | null };
+
+const PRESENTATION_HISTORY = '__presentation__';
+const MASTER_ELEMENTS: MasterElement[] = ['header', 'footer', 'pageNumber', 'logo'];
+const THEME_FONTS: [string, string][] = [
+	['ui-sans-serif, system-ui, sans-serif', 'Sans serif'],
+	["Georgia, 'Times New Roman', serif", 'Serif'],
+	["ui-rounded, 'Hiragino Maru Gothic ProN', system-ui, sans-serif", 'Rounded'],
+	['ui-monospace, SFMono-Regular, Menlo, monospace', 'Monospace'],
+];
+const slideLayoutSelect = $<HTMLSelectElement>('#slide-layout');
+const slideSectionInput = $<HTMLInputElement>('#slide-section');
+const slideBackgroundInput = $<HTMLInputElement>('#slide-background');
+const themePresetSelect = $<HTMLSelectElement>('#theme-preset');
+const themeFontSizeInput = $<HTMLInputElement>('#theme-font-size');
+const logoInput = $<HTMLInputElement>('#logo-input');
+let designSaving = false;
+
+function slideSettingsPatchOf(slide: Slide, keys: SlideSettingsPatch): SlideSettingsPatch {
+	const current: SlideSettingsPatch = {
+		transition: slide.transition ?? null,
+		layout: slide.slideLayout ?? null,
+		section: slide.section ?? null,
+		background: slide.background ?? null,
+		hide: slide.hide?.length ? slide.hide : null,
+		show: slide.show?.length ? slide.show : null,
+	};
+	return Object.fromEntries(Object.keys(keys).map((key) => [key, current[key as keyof SlideSettingsPatch] ?? null]));
+}
+
+function presentationPatchOf(source: Project, keys: PresentationPatch): PresentationPatch {
+	const value = (object: object | undefined) => object && Object.keys(object).length ? clone(object) : null;
+	return Object.fromEntries(Object.keys(keys).map((key) => [key, value(key === 'theme' ? source.theme : source.master)]));
+}
+
+function layoutHides(layout?: string): MasterElement[] {
+	return slideLayouts.find((candidate) => candidate.id === (layout ?? 'default'))?.hide ?? [];
+}
+
+function masterConfigured(element: MasterElement): boolean {
+	const value = project?.master?.[element === 'logo' ? 'logo' : element];
+	return typeof value === 'string' && value.trim() !== '';
+}
+
+function masterHidden(slide: Slide, element: MasterElement): boolean {
+	if (slide.show?.includes(element)) return false;
+	return layoutHides(slide.slideLayout).includes(element) || Boolean(slide.hide?.includes(element));
+}
+
+function fillSelect(select: HTMLSelectElement, options: [string, string][]) {
+	select.replaceChildren(...options.map(([value, label]) => {
+		const option = document.createElement('option');
+		option.value = value;
+		option.textContent = label;
+		return option;
+	}));
+}
+
+/** Select `value`, adding an option for a value written by hand in the source. */
+function selectValue(select: HTMLSelectElement, value: string) {
+	select.querySelector('option[data-custom]')?.remove();
+	if (![...select.options].some((option) => option.value === value)) {
+		const option = document.createElement('option');
+		option.dataset.custom = 'true';
+		option.value = value;
+		option.textContent = value.split(',')[0].replace(/['"]/g, '');
+		select.append(option);
+	}
+	select.value = value;
+}
+
+function setColorField(input: HTMLInputElement, value: string, label = value) {
+	if (document.activeElement !== input) input.value = colorToHex(value) ?? '#000000';
+	const output = input.parentElement?.querySelector('output');
+	if (output) output.textContent = label;
+}
+
+function updateDesignInspector() {
+	const slide = currentSlide();
+	const busy = !project || designSaving || slideMutation || Boolean(currentState()?.conflict);
+	for (const control of document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
+		'#slide-design input, #slide-design select, #slide-design button, #presentation-design input, #presentation-design select, #presentation-design button')) {
+		control.disabled = busy || (control.closest('#slide-design') !== null && !slide);
+	}
+	if (!project) return;
+	const theme = resolveTheme(project.theme);
+	if (slide) {
+		selectValue(slideLayoutSelect, slide.slideLayout ?? 'default');
+		if (document.activeElement !== slideSectionInput) slideSectionInput.value = slide.section ?? '';
+		setColorField(slideBackgroundInput, slide.background ?? theme.background, slide.background ?? 'Theme');
+		let configured = 0;
+		for (const button of document.querySelectorAll<HTMLButtonElement>('[data-master-toggle]')) {
+			const element = button.dataset.masterToggle as MasterElement;
+			const available = masterConfigured(element);
+			if (available) configured++;
+			setPressed(button, available && !masterHidden(slide, element));
+			button.disabled ||= !available;
+			button.title = available ? '' : 'Set this element under Presentation first';
+		}
+		$('#master-toggle-hint').hidden = configured > 0;
+	}
+	selectValue(themePresetSelect, project.theme?.preset ?? 'default');
+	for (const input of document.querySelectorAll<HTMLInputElement>('[data-theme-field]')) {
+		const field = input.dataset.themeField as 'background' | 'foreground' | 'accent';
+		setColorField(input, theme[field]);
+	}
+	for (const select of document.querySelectorAll<HTMLSelectElement>('[data-theme-font]')) {
+		const field = select.dataset.themeFont as 'fontFamily' | 'headingFontFamily';
+		if (document.activeElement !== select) selectValue(select, project.theme?.[field] ?? '');
+	}
+	if (document.activeElement !== themeFontSizeInput) themeFontSizeInput.value = String(theme.fontSize);
+	for (const input of document.querySelectorAll<HTMLInputElement>('[data-master-field]')) {
+		const field = input.dataset.masterField as keyof MasterSettings;
+		if (document.activeElement !== input) input.value = project.master?.[field] ?? '';
+	}
+	$('#master-logo-value').textContent = project.master?.logo ?? 'None';
+}
+
+/** Save slide settings; keys set to null are removed. */
+async function saveSlideSettings(settings: SlideSettingsPatch, label = 'Change slide settings', record = true): Promise<boolean> {
+	const state = currentState();
+	if (!state || designSaving) return false;
+	const before = slideSettingsPatchOf(state.slide, settings);
+	if (canonicalJson(before) === canonicalJson(settings)) return true;
+	designSaving = true;
+	updateDesignInspector();
+	try {
+		const result = await mutateSlideSource('Could not save the slide settings.', (current) =>
+			jsonRequest('api/slide-settings', 'PUT', { id: current.slide.id, revision: current.revision, settings }));
+		if (!result) return false;
+		if (record) pushHistory({ kind: 'slide-settings', label, slideId: state.slide.id, before, after: settings });
+		return true;
+	} finally {
+		designSaving = false;
+		updateDesignInspector();
+	}
+}
+
+/** Replace the theme or master of the presentation; null removes it. */
+async function savePresentationSettings(changes: PresentationPatch, label = 'Change design', record = true): Promise<boolean> {
+	if (!project || designSaving) return false;
+	const before = presentationPatchOf(project, changes);
+	if (canonicalJson(before) === canonicalJson(changes)) return true;
+	designSaving = true;
+	updateDesignInspector();
+	try {
+		const settingsRevision = project.settingsRevision;
+		const result = await mutateSlideList('Could not save the presentation settings.', () =>
+			jsonRequest('api/presentation', 'PUT', { settingsRevision, ...changes }));
+		if (!result) return false;
+		if (record) pushHistory({ kind: 'presentation', label, slideId: PRESENTATION_HISTORY, before, after: changes });
+		await renderActiveSlide();
+		return true;
+	} finally {
+		designSaving = false;
+		updateDesignInspector();
+	}
+}
+
+function themeWith(field: keyof ThemeSettings, value: string | number | undefined): ThemeSettings | null {
+	const theme: ThemeSettings = { ...(project?.theme ?? {}) };
+	if (value === undefined || value === '') delete theme[field];
+	else (theme as Record<string, string | number>)[field] = value;
+	return Object.keys(theme).length ? theme : null;
+}
+
+function masterWith(field: keyof MasterSettings, value: string): MasterSettings | null {
+	const master: MasterSettings = { ...(project?.master ?? {}) };
+	if (value.trim()) master[field] = value.trim();
+	else delete master[field];
+	return Object.keys(master).length ? master : null;
+}
+
+/** Show a color on the canvas while the picker is open; it is saved on change. */
+function previewCanvasVariable(name: string, value: string) {
+	viewport.querySelector<HTMLElement>('.slide-canvas')?.style.setProperty(name, value);
+}
+
+function toggleMasterElement(element: MasterElement) {
+	const slide = currentSlide();
+	if (!slide) return;
+	const visible = !masterHidden(slide, element);
+	const hide = new Set(slide.hide ?? []);
+	const show = new Set(slide.show ?? []);
+	const hiddenByLayout = layoutHides(slide.slideLayout).includes(element);
+	if (visible) {
+		show.delete(element);
+		if (!hiddenByLayout) hide.add(element);
+	} else {
+		hide.delete(element);
+		if (hiddenByLayout) show.add(element);
+	}
+	const list = (set: Set<MasterElement>) => set.size ? MASTER_ELEMENTS.filter((item) => set.has(item)) : null;
+	void saveSlideSettings({ hide: list(hide), show: list(show) }, visible ? 'Hide master element' : 'Show master element');
+}
+
+async function chooseLogo(file: File) {
+	try {
+		const data = await readFileAsBase64(file);
+		const response = await jsonRequest('api/assets', 'POST', { name: file.name || 'logo.png', data });
+		const body = await response.json() as { path?: string; error?: string };
+		if (!response.ok || !body.path) throw new Error(body.error || 'Could not store the logo.');
+		await savePresentationSettings({ master: masterWith('logo', body.path) }, 'Change logo');
+	} catch (error) {
+		showToast(error instanceof Error ? error.message : 'Could not store the logo.');
+	}
+}
+
+function bindDesignControls() {
+	fillSelect(slideLayoutSelect, slideLayouts.map((layout) => [layout.id, layout.label]));
+	fillSelect(themePresetSelect, Object.entries(themePresets).map(([id, preset]) => [id, preset.label]));
+	for (const select of document.querySelectorAll<HTMLSelectElement>('[data-theme-font]')) {
+		fillSelect(select, [['', select.id === 'theme-font' ? 'Theme body font' : 'Theme heading font'], ...THEME_FONTS]);
+	}
+	slideLayoutSelect.addEventListener('change', () => {
+		const value = slideLayoutSelect.value;
+		void saveSlideSettings({ layout: value === 'default' ? null : value }, 'Change layout');
+	});
+	slideSectionInput.addEventListener('change', () => {
+		void saveSlideSettings({ section: slideSectionInput.value.trim() || null }, 'Change section');
+	});
+	slideBackgroundInput.addEventListener('input', () => previewCanvasVariable('--slide-background', slideBackgroundInput.value));
+	slideBackgroundInput.addEventListener('change', () => void saveSlideSettings({ background: slideBackgroundInput.value }, 'Change background'));
+	$('#clear-slide-background').addEventListener('click', (event) => {
+		event.preventDefault();
+		void saveSlideSettings({ background: null }, 'Change background');
+	});
+	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-master-toggle]')) {
+		button.addEventListener('click', () => toggleMasterElement(button.dataset.masterToggle as MasterElement));
+	}
+	themePresetSelect.addEventListener('change', () => {
+		const preset = themePresetSelect.value;
+		// A preset replaces the custom colors and fonts.
+		void savePresentationSettings({ theme: preset === 'default' ? null : { preset } }, 'Change theme');
+	});
+	for (const input of document.querySelectorAll<HTMLInputElement>('[data-theme-field]')) {
+		const field = input.dataset.themeField as 'background' | 'foreground' | 'accent';
+		input.addEventListener('input', () => previewCanvasVariable(`--slide-${field}`, input.value));
+		input.addEventListener('change', () => void savePresentationSettings({ theme: themeWith(field, input.value) }, 'Change theme color'));
+	}
+	for (const select of document.querySelectorAll<HTMLSelectElement>('[data-theme-font]')) {
+		const field = select.dataset.themeFont as 'fontFamily' | 'headingFontFamily';
+		select.addEventListener('change', () => void savePresentationSettings({ theme: themeWith(field, select.value) }, 'Change theme font'));
+	}
+	themeFontSizeInput.addEventListener('change', () => {
+		const value = themeFontSizeInput.valueAsNumber;
+		if (Number.isFinite(value) && value >= 8 && value <= 200) {
+			void savePresentationSettings({ theme: themeWith('fontSize', Math.round(value)) }, 'Change font size');
+		}
+	});
+	$('#reset-theme').addEventListener('click', () => void savePresentationSettings({ theme: null }, 'Reset theme'));
+	for (const input of document.querySelectorAll<HTMLInputElement>('[data-master-field]')) {
+		const field = input.dataset.masterField as keyof MasterSettings;
+		input.addEventListener('change', () => void savePresentationSettings({ master: masterWith(field, input.value) }, 'Change master'));
+		input.addEventListener('keydown', (event) => {
+			if (event.key === 'Enter') input.blur();
+		});
+	}
+	$('#choose-logo').addEventListener('click', () => logoInput.click());
+	logoInput.addEventListener('change', () => {
+		const [file] = logoInput.files ?? [];
+		logoInput.value = '';
+		if (file) void chooseLogo(file);
+	});
+	$('#clear-logo').addEventListener('click', () => void savePresentationSettings({ master: masterWith('logo', '') }, 'Remove logo'));
 }
 
 async function reloadExternal() {
@@ -2741,6 +3054,7 @@ $('#theme-toggle').addEventListener('click', () => {
 	localStorage.setItem('mekurist-editor-theme', nextTheme);
 });
 bindStyleControls();
+bindDesignControls();
 slideTransitionSelect.addEventListener('change', () => void saveSlideTransition(slideTransitionSelect.value as Transition));
 ['position-x', 'position-y', 'size-width', 'size-height', 'rotation'].forEach((id) => {
 	$(`#${id}`).addEventListener('input', updateObjectFromInput);

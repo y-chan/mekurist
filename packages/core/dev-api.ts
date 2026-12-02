@@ -16,8 +16,14 @@ import {
   restoreSlideContent,
   saveImageAsset,
   saveLayout,
+  savePresentationSettings,
+  saveSlideSettings,
   saveSlideText,
   saveSlideTransition,
+  type MasterElement,
+  type MasterSettings,
+  type SlideSettingsUpdate,
+  type ThemeSettings,
   type Transition,
   type Project,
   type Slide,
@@ -103,7 +109,7 @@ async function handleRequest(
   const apiRoot = `${context.basePrefix}/api`;
   if (!url.pathname.startsWith(`${apiRoot}/`)) return next();
   const route = url.pathname.slice(apiRoot.length);
-  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text', '/transition', '/objects', '/slide-content', '/assets'].includes(route)) return next();
+  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text', '/transition', '/objects', '/slide-content', '/assets', '/slide-settings', '/presentation'].includes(route)) return next();
 
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -169,6 +175,36 @@ async function handleRequest(
         id: body.id,
         revision: body.revision,
         transition: body.transition,
+      }));
+    }
+
+    if (route === '/slide-settings') {
+      if (request.method !== 'PUT') return methodNotAllowed(response, 'PUT');
+      const body = await readJsonBody(request);
+      if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string' ||
+          !isSlideSettingsBody(body.settings)) {
+        return sendJson(response, 400, {
+          error: 'Expected { id, revision, settings: { transition?, layout?, section?, background?, hide?, show? } }.',
+        });
+      }
+      return sendJson(response, 200, await saveSlideSettings(context.root, {
+        id: body.id,
+        revision: body.revision,
+        settings: body.settings as SlideSettingsUpdate,
+      }));
+    }
+
+    if (route === '/presentation') {
+      if (request.method !== 'PUT') return methodNotAllowed(response, 'PUT');
+      const body = await readJsonBody(request);
+      const isSetting = (value: unknown) => value === undefined || value === null || isRecord(value);
+      if (!isRecord(body) || typeof body.settingsRevision !== 'string' || !isSetting(body.theme) || !isSetting(body.master)) {
+        return sendJson(response, 400, { error: 'Expected { settingsRevision, theme?, master? }.' });
+      }
+      return sendJson(response, 200, await savePresentationSettings(context.root, {
+        settingsRevision: body.settingsRevision,
+        ...(body.theme !== undefined ? { theme: body.theme as ThemeSettings | null } : {}),
+        ...(body.master !== undefined ? { master: body.master as MasterSettings | null } : {}),
       }));
     }
 
@@ -287,7 +323,9 @@ async function handleRequest(
             typeof restore.slide.id !== 'string' || typeof restore.slide.title !== 'string' ||
             typeof restore.slide.source !== 'string' ||
             (restore.slide.format !== undefined && restore.slide.format !== 'md' && restore.slide.format !== 'mdx') ||
-            (restore.slide.transition !== undefined && !isTransition(restore.slide.transition))) {
+            (restore.slide.transition !== undefined && !isTransition(restore.slide.transition)) ||
+            !['slideLayout', 'section', 'background'].every((key) => isOptionalString((restore.slide as Record<string, unknown>)[key])) ||
+            !isOptionalStringList(restore.slide.hide) || !isOptionalStringList(restore.slide.show)) {
           return sendJson(response, 400, { error: 'Expected { restore: { index, slide } }.' });
         }
         const slide = restore.slide;
@@ -300,6 +338,11 @@ async function handleRequest(
             layout: slide.layout,
             ...(slide.format ? { format: slide.format as 'md' | 'mdx' } : {}),
             ...(slide.transition ? { transition: slide.transition as Transition } : {}),
+            ...(slide.slideLayout !== undefined ? { slideLayout: slide.slideLayout as string } : {}),
+            ...(slide.section !== undefined ? { section: slide.section as string } : {}),
+            ...(slide.background !== undefined ? { background: slide.background as string } : {}),
+            ...(slide.hide !== undefined ? { hide: slide.hide as MasterElement[] } : {}),
+            ...(slide.show !== undefined ? { show: slide.show as MasterElement[] } : {}),
           },
         }));
       }
@@ -416,6 +459,23 @@ function isSameLoopbackOrigin(origin: string, host: string): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Shape check for PUT /api/slide-settings; the project store validates the values. */
+function isSlideSettingsBody(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return Object.entries(value).every(([key, setting]) => {
+    if (key === 'hide' || key === 'show') return setting === null || isOptionalStringList(setting);
+    return ['transition', 'layout', 'section', 'background'].includes(key) && (setting === null || typeof setting === 'string');
+  });
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === 'string';
+}
+
+function isOptionalStringList(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every((item) => typeof item === 'string'));
 }
 
 function isTransition(value: unknown): value is Transition {

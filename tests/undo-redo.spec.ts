@@ -28,7 +28,7 @@ test('undoes and redoes moves, styles, inserted objects and text edits', async (
   await expect(undo).toBeEnabled();
 
   // A burst of Inspector edits is another step.
-  await page.getByLabel('Font size').fill('22');
+  await page.getByLabel('Font size', { exact: true }).fill('22');
   await expect.poll(async () => (await readLayout()).objects.credit.style.fontSize).toBe(22);
 
   await page.keyboard.press('Escape');

@@ -28,6 +28,8 @@ The Inspector changes the selected object's font, size, weight, bold, italic, un
 
 Shift-click or ⌘-click objects, drag a rectangle over empty canvas, or press ⌘A to select several objects. Dragging any of them, or pressing the arrow keys, moves the whole selection, and Inspector style changes and Delete apply to all of them. The Align buttons line up the selection's edges or centers, or align a single object to the slide; Distribute gives three or more objects equal gaps. Images keep their aspect ratio while resizing unless you hold Shift.
 
+With nothing selected, the Inspector shows the current slide's layout (title, section, two columns, image, blank), section name, background and which master elements it shows, followed by the presentation's theme (preset, colors, fonts and base size) and master (header, footer, page number, author, affiliation, date and logo). Header, footer and page number are templates such as `{page} / {total}`. These settings are stored in `presentation.json` (or the `presentation.mdx` frontmatter and slide comments); see [Theme, master and layout](docs/theme-master-layout.md) for the format and the order in which styles apply.
+
 Undo and redo with ⌘Z and ⇧⌘Z (Ctrl+Z and Ctrl+Y elsewhere) or the toolbar buttons. Moves, resizes and bursts of Inspector changes each count as one step, as do added, pasted and deleted objects and saved text edits. Undo returns to the slide where the step happened and restores the source and layout files. When a slide changes on disk outside the editor, its undo steps are discarded so they cannot overwrite the external edit.
 
 Use `pnpm astro dev status`, `pnpm astro dev logs`, and `pnpm astro dev stop` to manage the background editor.
@@ -103,4 +105,4 @@ pnpm exec playwright install chromium
 pnpm test:e2e
 ```
 
-[Architecture and roadmap](docs/architecture.md)
+[Architecture and roadmap](docs/architecture.md) · [Theme, master and layout](docs/theme-master-layout.md)

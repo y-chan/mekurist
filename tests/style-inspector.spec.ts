@@ -14,7 +14,7 @@ test('changes text and appearance styles from the Inspector and saves them to th
   await headline.click();
   await expect(page.locator('#object-id')).toHaveText('headline');
 
-  const size = page.getByLabel('Font size');
+  const size = page.getByLabel('Font size', { exact: true });
   await expect(size).toHaveValue('113');
   await size.fill('80');
   await expect(headline).toHaveCSS('font-size', '80px');
@@ -23,7 +23,7 @@ test('changes text and appearance styles from the Inspector and saves them to th
   await expect(headline).toHaveCSS('font-weight', '400');
   await page.getByRole('button', { name: 'Italic' }).click();
   await page.getByRole('button', { name: 'Align center', exact: true }).click();
-  await page.getByLabel('Text color').fill('#cc3300');
+  await page.getByLabel('Text color', { exact: true }).fill('#cc3300');
   await page.getByLabel('Font family').selectOption({ label: 'Serif' });
   await expect(headline).toHaveCSS('color', 'rgb(204, 51, 0)');
   await expect.poll(async () => (await readLayout()).headline.style).toEqual({

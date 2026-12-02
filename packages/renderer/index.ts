@@ -8,6 +8,17 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { standardPlugin, type ComponentDefinition, type PluginDefinition } from '../sdk/index.js';
 import { markMarkdownTargets } from '../core/markdown-text.js';
+import {
+	fillMasterTemplate,
+	hiddenMasterElements,
+	isSafeCssValue,
+	layoutName,
+	resolveTheme,
+	type MasterSettings,
+	type ThemeSettings,
+} from './design.js';
+
+export * from './design.js';
 
 export interface RenderObjectLayout {
 	position?: { x: number; y: number };
@@ -26,6 +37,16 @@ export interface RenderSlide {
 	assetRoot?: 'project' | 'slides';
 	transition?: 'none' | 'fade' | 'magic-move' | 'text-only';
 	layout?: { version?: number; objects?: Record<string, RenderObjectLayout> };
+	/** Layout name such as `title` or `two-column` (see design.ts `slideLayouts`). */
+	slideLayout?: string;
+	/** Starts a section; later slides inherit it in the `{section}` master placeholder. */
+	section?: string;
+	/** CSS color replacing the theme background on this slide. */
+	background?: string;
+	/** Master elements to hide on this slide. */
+	hide?: readonly string[];
+	/** Master elements to show even when the layout hides them. */
+	show?: readonly string[];
 }
 
 export interface RenderProject {
@@ -33,6 +54,8 @@ export interface RenderProject {
 	width: number;
 	height: number;
 	slides?: RenderSlide[];
+	theme?: ThemeSettings;
+	master?: MasterSettings;
 }
 
 export interface RendererConfig {
@@ -231,16 +254,82 @@ export async function renderSlide(
 		});
 		const body = renderToStaticMarkup(React.createElement(Content, { components: mdxComponents }));
 		const title = slide.title ?? (typeof parsed.data.title === 'string' ? parsed.data.title : '');
+		const theme = resolveTheme(project.theme);
 		const canvasStyle = {
 			width: project.width,
 			height: project.height,
 			'--slide-width': `${project.width}px`,
 			'--slide-height': `${project.height}px`,
+			'--slide-background': isSafeCssValue(slide.background) ? slide.background.trim() : theme.background,
+			'--slide-foreground': theme.foreground,
+			'--slide-accent': theme.accent,
+			'--slide-muted': theme.muted,
+			'--slide-font-family': theme.fontFamily,
+			'--slide-heading-font-family': theme.headingFontFamily,
+			'--slide-font-size': `${theme.fontSize}px`,
 		} as React.CSSProperties & Record<string, string | number>;
-		return `<div class="slide-canvas" data-slide-id="${escapeHtml(slide.id)}" data-slide-title="${escapeHtml(title)}" style="${styleToString(canvasStyle)}"><div class="slide-content">${body}</div></div>`;
+		const layout = escapeHtml(layoutName(slide.slideLayout));
+		const master = renderMaster(project, slide, title, base);
+		return `<div class="slide-canvas" data-slide-id="${escapeHtml(slide.id)}" data-slide-title="${escapeHtml(title)}" data-layout="${layout}" style="${escapeHtml(styleToString(canvasStyle))}"><div class="slide-content" data-layout="${layout}">${body}</div>${master}</div>`;
 	} catch (error) {
 		throw renderError(slide, error);
 	}
+}
+
+function hasText(value: string | undefined): value is string {
+	return typeof value === 'string' && value.trim() !== '';
+}
+
+/** The header, footer, page number and logo drawn over a slide, or an empty string when none is visible. */
+function renderMaster(project: RenderProject, slide: RenderSlide, slideTitle: string, base: string): string {
+	const master = project.master;
+	if (!master) return '';
+	const hidden = hiddenMasterElements(slide.slideLayout, slide.hide, slide.show);
+	const slides = project.slides ?? [];
+	const index = slides.findIndex((candidate) => candidate.id === slide.id);
+	let section = '';
+	if (index === -1) {
+		if (hasText(slide.section)) section = slide.section;
+	} else {
+		for (let position = index; position >= 0; position -= 1) {
+			const candidate = position === index ? slide.section : slides[position].section;
+			if (hasText(candidate)) {
+				section = candidate;
+				break;
+			}
+		}
+	}
+	const values: Record<string, string> = {
+		title: project.title ?? '',
+		slide: slideTitle,
+		author: master.author ?? '',
+		affiliation: master.affiliation ?? '',
+		date: master.date ?? '',
+		section,
+		page: String(index === -1 ? 1 : index + 1),
+		total: String(index === -1 ? 1 : slides.length),
+	};
+	const text = (element: 'header' | 'footer' | 'pageNumber') => {
+		const template = master[element];
+		if (!hasText(template) || hidden.has(element)) return '';
+		const filled = fillMasterTemplate(template, values);
+		return filled.trim() === '' ? '' : filled;
+	};
+	const header = text('header');
+	const footer = text('footer');
+	const page = text('pageNumber');
+	const logo = hasText(master.logo) && !hidden.has('logo') ? resolveAssetUrl(master.logo.trim(), base, 'project') : '';
+
+	let html = '';
+	if (header) html += `<header class="slide-master-header">${escapeHtml(header)}</header>`;
+	if (footer || page) {
+		html += '<footer class="slide-master-footer">';
+		if (footer) html += `<span class="slide-master-footer-text">${escapeHtml(footer)}</span>`;
+		if (page) html += `<span class="slide-master-page">${escapeHtml(page)}</span>`;
+		html += '</footer>';
+	}
+	if (logo) html += `<img class="slide-master-logo" src="${escapeHtml(logo)}" alt=""/>`;
+	return html ? `<div class="slide-master">${html}</div>` : '';
 }
 
 function escapeHtml(value: string): string {
