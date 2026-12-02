@@ -30,6 +30,8 @@ Shift-click or ⌘-click objects, drag a rectangle over empty canvas, or press �
 
 With nothing selected, the Inspector shows the current slide's layout (title, section, two columns, image, blank), section name, background and which master elements it shows, followed by the presentation's theme (preset, colors, fonts and base size) and master (header, footer, page number, author, affiliation, date and logo). Header, footer and page number are templates such as `{page} / {total}`. These settings are stored in `presentation.json` (or the `presentation.mdx` frontmatter and slide comments); see [Theme, master and layout](docs/theme-master-layout.md) for the format and the order in which styles apply.
 
+The Presentation section also sets the slide size: 16:9 (1920 × 1080), 4:3 (1440 × 1080), 16:10 (1920 × 1200) or a custom size. **Scale content** scales every positioned object, its pixel styles and the theme's base font size to fit the new size and centers them; **Keep positions** leaves the coordinates as they are. Content in document flow re-flows either way. See [Slide size](docs/slide-size.md) for the conversion rules.
+
 Undo and redo with ⌘Z and ⇧⌘Z (Ctrl+Z and Ctrl+Y elsewhere) or the toolbar buttons. Moves, resizes and bursts of Inspector changes each count as one step, as do added, pasted and deleted objects and saved text edits. Undo returns to the slide where the step happened and restores the source and layout files. When a slide changes on disk outside the editor, its undo steps are discarded so they cannot overwrite the external edit.
 
 Use `pnpm astro dev status`, `pnpm astro dev logs`, and `pnpm astro dev stop` to manage the background editor.
@@ -105,4 +107,4 @@ pnpm exec playwright install chromium
 pnpm test:e2e
 ```
 
-[Architecture and roadmap](docs/architecture.md) · [Theme, master and layout](docs/theme-master-layout.md)
+[Architecture and roadmap](docs/architecture.md) · [Theme, master and layout](docs/theme-master-layout.md) · [Slide size](docs/slide-size.md)
