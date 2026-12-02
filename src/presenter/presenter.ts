@@ -68,7 +68,9 @@ if (presenter) {
 		if (index < 0 || index >= slides.length || index === currentIndex) return;
 		const target = slides[index];
 		const transitionSlide = slides[Math.max(currentIndex, index)];
-		const transitionType = transitionSlide.dataset.transition ?? 'none';
+		// Transitions are designed between neighbors; a jump over other slides changes directly.
+		const adjacent = Math.abs(index - currentIndex) === 1;
+		const transitionType = adjacent ? transitionSlide.dataset.transition ?? 'none' : 'none';
 		const motionAllowed = !reducedMotion();
 		const startViewTransition = (document as unknown as { startViewTransition?: ViewTransitionStarter }).startViewTransition;
 		const useNativeMove = (transitionType === 'magic-move' || transitionType === 'text-only') && motionAllowed && typeof startViewTransition === 'function';
