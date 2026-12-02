@@ -77,13 +77,16 @@ button { color: inherit; }
 .project-identity {
 	min-width: 150px;
 	max-width: min(50vw, 440px);
+	align-self: stretch;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	gap: 4px;
 	padding-left: 25px;
 	border-left: 1px solid var(--ui-border);
 	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
 }
-.project-identity strong { font-size: var(--ui-font-size-xl); font-weight: 600; letter-spacing: -.15px; }
+.project-identity strong { display: block; overflow: hidden; font-size: var(--ui-font-size-xl); font-weight: 600; letter-spacing: -.15px; text-overflow: ellipsis; }
 .app-actions { margin-left: auto; display: flex; align-items: center; gap: 15px; }
 
 .save-button {
@@ -141,8 +144,9 @@ button { color: inherit; }
 
 /* Work tabs and their command bars, under the app bar. */
 .work-bar { position: relative; z-index: 1; flex: 0 0 auto; min-width: 0; border-bottom: 1px solid var(--ui-border); background: var(--ui-surface); }
-.work-tabs { height: 29px; display: flex; align-items: stretch; gap: 2px; padding: 0 14px; border-bottom: 1px solid var(--ui-border-subtle); }
-.work-tab { position: relative; display: inline-flex; align-items: center; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--ui-text-muted); font-size: var(--ui-font-size-md); font-weight: 600; cursor: pointer; }
+/* The work tabs sit under the project title in the app bar, like a document menu bar. */
+.work-tabs { height: 22px; display: flex; align-items: stretch; gap: 2px; margin-left: -8px; }
+.work-tab { position: relative; display: inline-flex; align-items: center; padding: 0 8px; border: 0; border-bottom: 2px solid transparent; border-radius: var(--ui-radius-sm) var(--ui-radius-sm) 0 0; background: transparent; color: var(--ui-text-muted); font-size: var(--ui-font-size-md); font-weight: 600; cursor: pointer; }
 .work-tab:hover { color: var(--ui-text); background: var(--ui-surface-hover); }
 .work-tab[aria-selected='true'] { border-bottom-color: var(--ui-accent); color: var(--ui-accent-text); }
 .command-bar { height: 40px; display: flex; align-items: center; gap: 4px; padding: 0 12px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: var(--ui-border-strong) transparent; }
@@ -552,7 +556,6 @@ button { color: inherit; }
 	.theme-toggle { display: none; }
 	.save-button { padding: 8px 9px; }
 	.save-button span { display: none; }
-	.work-tabs { height: 27px; padding-inline: 6px; }
 	.command-bar { height: 36px; padding-inline: 6px; gap: 2px; }
 	.command-separator { margin: 0 2px; }
 	.rail-switch { flex-direction: column; margin: 6px 3px 0; }

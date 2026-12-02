@@ -19,6 +19,10 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 				</a>
 				<div class="project-identity">
 					<strong id="project-title">Loading project…</strong>
+					<div class="work-tabs" id="work-tabs" role="tablist" aria-label="Commands">
+						<button class="work-tab" id="edit-tab" type="button" role="tab" aria-selected="true" aria-controls="edit-commands" tabindex="0">Edit</button>
+						<button class="work-tab" id="slide-tab" type="button" role="tab" aria-selected="false" aria-controls="slide-commands" tabindex="-1">Slide</button>
+					</div>
 				</div>
 				<div class="app-actions">
 					<button class="save-button" id="save-button" type="button">Save <span aria-hidden="true">⌘S</span></button>
@@ -35,10 +39,6 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 				</div>
 			</header>
 			<div class="work-bar">
-				<div class="work-tabs" id="work-tabs" role="tablist" aria-label="Commands">
-					<button class="work-tab" id="edit-tab" type="button" role="tab" aria-selected="true" aria-controls="edit-commands" tabindex="0">Edit</button>
-					<button class="work-tab" id="slide-tab" type="button" role="tab" aria-selected="false" aria-controls="slide-commands" tabindex="-1">Slide</button>
-				</div>
 				<div class="command-panel" id="edit-commands" role="tabpanel" aria-labelledby="edit-tab">
 					<div class="command-bar" role="toolbar" aria-label="Edit commands">
 						<div class="command-group" role="group" aria-label="Clipboard">
