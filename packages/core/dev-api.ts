@@ -3,10 +3,17 @@ import path from 'node:path';
 import { isIP } from 'node:net';
 import {
   createSlide,
+  deleteSlide,
+  deleteSlideObjects,
   duplicateSlide,
+  insertSlideObject,
+  moveSlide,
   ProjectStoreError,
   readProject,
+  readSlideObject,
   readSlideText,
+  restoreSlideContent,
+  saveImageAsset,
   saveLayout,
   saveSlideText,
   saveSlideTransition,
@@ -43,6 +50,7 @@ interface VitePluginLike {
 }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_ASSET_BODY_BYTES = 28 * 1024 * 1024;
 
 /** Vite dev-only plugin that exposes the local project read/save/duplicate API. */
 export function devApi(options: DevApiOptions = {}): VitePluginLike {
@@ -94,7 +102,7 @@ async function handleRequest(
   const apiRoot = `${context.basePrefix}/api`;
   if (!url.pathname.startsWith(`${apiRoot}/`)) return next();
   const route = url.pathname.slice(apiRoot.length);
-  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text', '/transition'].includes(route)) return next();
+  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text', '/transition', '/objects', '/slide-content', '/assets'].includes(route)) return next();
 
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -186,8 +194,91 @@ async function handleRequest(
       }, context.editablePluginComponents));
     }
 
-    if (route === '/slides') {
+    if (route === '/objects') {
+      if (request.method === 'GET') {
+        const id = url.searchParams.get('id');
+        const objectId = url.searchParams.get('objectId');
+        if (!id || !objectId) return sendJson(response, 400, { error: 'A slide id and object id are required.' });
+        return sendJson(response, 200, await readSlideObject(context.root, { id, objectId }));
+      }
+      if (request.method === 'DELETE') {
+        const body = await readJsonBody(request);
+        if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string' ||
+            !Array.isArray(body.objectIds) || !body.objectIds.every((value) => typeof value === 'string' && value)) {
+          return sendJson(response, 400, { error: 'Expected { id, revision, objectIds }.' });
+        }
+        return sendJson(response, 200, await deleteSlideObjects(context.root, {
+          id: body.id,
+          revision: body.revision,
+          objectIds: body.objectIds as string[],
+        }));
+      }
+      if (request.method !== 'POST') return methodNotAllowed(response, 'GET, POST, DELETE');
+      const body = await readJsonBody(request);
+      if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string' ||
+          (body.kind !== undefined && typeof body.kind !== 'string') ||
+          (body.snippet !== undefined && typeof body.snippet !== 'string') ||
+          (body.asset !== undefined && typeof body.asset !== 'string') ||
+          (body.alt !== undefined && typeof body.alt !== 'string')) {
+        return sendJson(response, 400, { error: 'Expected { id, revision, kind or snippet, layout }.' });
+      }
+      return sendJson(response, 201, await insertSlideObject(context.root, {
+        id: body.id,
+        revision: body.revision,
+        ...(body.kind !== undefined ? { kind: body.kind as never } : {}),
+        ...(body.snippet !== undefined ? { snippet: body.snippet } : {}),
+        ...(body.asset !== undefined ? { asset: body.asset } : {}),
+        ...(body.alt !== undefined ? { alt: body.alt } : {}),
+        ...(body.layout !== undefined ? { layout: body.layout } : {}),
+      }));
+    }
+
+    if (route === '/slide-content') {
+      if (request.method !== 'PUT') return methodNotAllowed(response, 'PUT');
+      const body = await readJsonBody(request);
+      if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string' ||
+          typeof body.source !== 'string' || !('layout' in body) ||
+          (body.format !== undefined && body.format !== 'md' && body.format !== 'mdx')) {
+        return sendJson(response, 400, { error: 'Expected { id, revision, source, layout }.' });
+      }
+      return sendJson(response, 200, await restoreSlideContent(context.root, {
+        id: body.id,
+        revision: body.revision,
+        source: body.source,
+        layout: body.layout,
+        ...(body.format ? { format: body.format as 'md' | 'mdx' } : {}),
+      }));
+    }
+
+    if (route === '/assets') {
       if (request.method !== 'POST') return methodNotAllowed(response, 'POST');
+      const body = await readJsonBody(request, MAX_ASSET_BODY_BYTES);
+      if (!isRecord(body) || typeof body.name !== 'string' || typeof body.data !== 'string' ||
+          !/^[A-Za-z0-9+/]*={0,2}$/u.test(body.data)) {
+        return sendJson(response, 400, { error: 'Expected { name, data } with base64 data.' });
+      }
+      return sendJson(response, 201, await saveImageAsset(context.root, {
+        name: body.name,
+        data: Buffer.from(body.data, 'base64'),
+      }));
+    }
+
+    if (route === '/slides') {
+      if (request.method === 'DELETE') {
+        const body = await readJsonBody(request);
+        if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string') {
+          return sendJson(response, 400, { error: 'Expected { id, revision }.' });
+        }
+        return sendJson(response, 200, await deleteSlide(context.root, { id: body.id, revision: body.revision }));
+      }
+      if (request.method === 'PATCH') {
+        const body = await readJsonBody(request);
+        if (!isRecord(body) || typeof body.id !== 'string' || typeof body.toIndex !== 'number') {
+          return sendJson(response, 400, { error: 'Expected { id, toIndex }.' });
+        }
+        return sendJson(response, 200, await moveSlide(context.root, { id: body.id, toIndex: body.toIndex }));
+      }
+      if (request.method !== 'POST') return methodNotAllowed(response, 'POST, PATCH, DELETE');
       const body = await readJsonBody(request);
       if (!isRecord(body) || (body.afterId !== undefined && (typeof body.afterId !== 'string' || !body.afterId))) {
         return sendJson(response, 400, { error: 'Expected an optional afterId.' });
@@ -225,7 +316,7 @@ class RequestBodyError extends Error {
   }
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+async function readJsonBody(request: IncomingMessage, limit = MAX_BODY_BYTES): Promise<unknown> {
   const contentType = singleHeader(request.headers['content-type']);
   if (!contentType || contentType.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
     throw new RequestBodyError('Content-Type must be application/json.', 415);
@@ -236,7 +327,7 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
     for await (const chunk of request) {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       size += bytes.byteLength;
-      if (size > MAX_BODY_BYTES) throw new RequestBodyError('Request body exceeds 2 MiB.', 413);
+      if (size > limit) throw new RequestBodyError(`Request body exceeds ${Math.round(limit / 1024 / 1024)} MiB.`, 413);
       chunks.push(bytes);
     }
   } catch (error) {

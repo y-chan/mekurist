@@ -20,7 +20,9 @@ pnpm dev
 
 Open the localhost address printed by Astro. Select a text block or image, drag it on the canvas, and resize it with the selection handle. Layout changes are saved automatically after a short pause. Duplicate the slide to keep its object IDs while creating a new slide. Open **Present** and press the arrow keys to move between slides.
 
-Use **Add slide** in the Slides panel to insert a slide after the selected slide. The new slide opens with an editable heading in the project's source format.
+Use **Add slide** in the Slides panel to insert a slide after the selected slide. The new slide opens with an editable heading in the project's source format; split-file projects create `slides/<id>.mdx`.
+
+Use the toolbar at the left of the canvas, or press T, R, O or I, to add a text box, rectangle, ellipse or image to the current slide. The editor appends a standard component such as `<Text id="text">Text</Text>` to the slide source and writes its position and size to the layout file. Images are copied into `public/assets/images/`; you can also drop or paste an image onto the canvas. Copy, cut, paste and duplicate objects with the usual shortcuts or the right-click menu, and press Delete to remove the selected object and its layout entry. A pasted object keeps its ID when the target slide does not use it yet, so it can take part in Magic Move. Adding an object to a `.md` slide converts the file to `.mdx` first, unless the Markdown contains raw HTML or would read differently as MDX.
 
 Use `pnpm astro dev status`, `pnpm astro dev logs`, and `pnpm astro dev stop` to manage the background editor.
 

@@ -84,8 +84,8 @@ describe('project file store', () => {
     await rm(path.join(root, 'slides'), { recursive: true });
 
     const { project, id } = await createSlide(root, {});
-    expect(project.slides).toEqual([expect.objectContaining({ id, format: 'md', layout: { version: 1, objects: {} } })]);
-    expect(await readFile(path.join(root, `slides/${id}.md`), 'utf8')).toBe('# Untitled slide\n');
+    expect(project.slides).toEqual([expect.objectContaining({ id, format: 'mdx', editableMarkdown: true, layout: { version: 1, objects: {} } })]);
+    expect(await readFile(path.join(root, `slides/${id}.mdx`), 'utf8')).toBe('# Untitled slide\n');
     await expect(createSlide(root, { afterId: 'deleted' })).rejects.toBeInstanceOf(RevisionConflictError);
     expect((await readProject(root)).slides).toEqual(project.slides);
   });

@@ -70,6 +70,21 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 						<div class="active-slide-label"><span class="slide-index" id="active-index">01</span><span class="label-divider">/</span><span id="active-slide-title">—</span></div>
 					</div>
 					<div class="stage-area" id="stage-area">
+						<div class="tool-strip" role="toolbar" aria-label="Insert" aria-orientation="vertical">
+							<button class="tool-button" type="button" data-insert="text" aria-label="Text" title="Text (T)">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6.5V5h14v1.5M12 5v14M9 19h6" /></svg>
+							</button>
+							<button class="tool-button" type="button" data-insert="rectangle" aria-label="Rectangle" title="Rectangle (R)">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="6.5" width="15" height="11" rx="1" /></svg>
+							</button>
+							<button class="tool-button" type="button" data-insert="ellipse" aria-label="Ellipse" title="Ellipse (O)">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="7.5" ry="6" /></svg>
+							</button>
+							<button class="tool-button" type="button" data-insert="image" aria-label="Image" title="Image (I)">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="1.5" /><path d="m4.5 16 4.5-4.5 3.5 3.5 2.5-2.5 4.5 4.5" /><circle cx="15.5" cy="9.5" r="1.4" /></svg>
+							</button>
+							<input id="image-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/svg+xml" hidden />
+						</div>
 						<div class="stage-empty" id="stage-empty"><span class="loading-spinner"></span><p>Preparing your canvas</p></div>
 						<div class="slide-frame" id="slide-frame" hidden>
 							<div class="slide-viewport" id="slide-viewport"></div>

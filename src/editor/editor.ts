@@ -257,6 +257,7 @@ async function renderThumbnail(slide: Slide, preview: HTMLElement, target: HTMLE
 function updateSlideActions() {
 	addSlideButton.disabled = !project || slideMutation;
 	duplicateSlideButton.disabled = !currentState() || slideMutation;
+	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-insert]')) button.disabled = !currentState() || slideMutation;
 }
 
 function updateSlideChrome() {
@@ -424,7 +425,8 @@ function ensureRenderStyle(node: Element) {
 function fitCanvas() {
 	if (!project) return;
 	const rect = stageArea.getBoundingClientRect();
-	fitScale = Math.min((rect.width - 88) / project.width, (rect.height - 112) / project.height);
+	// Leave room on both sides for the floating insert toolbar.
+	fitScale = Math.min((rect.width - 136) / project.width, (rect.height - 112) / project.height);
 	fitScale = Math.min(1, Math.max(0.08, fitScale));
 	renderCamera();
 }
@@ -1113,7 +1115,7 @@ function finishTextEditThen(action: () => void) {
 	void saveText();
 }
 
-async function openTextEditor(object: HTMLElement) {
+async function openTextEditor(object: HTMLElement, options: { selectAll?: boolean } = {}) {
 	const state = currentState();
 	const selectionId = canvasObjectId(object);
 	if (!selectionId || !state || slideFrame.hidden || textEdit || state.conflict || slideMutation) return;
@@ -1148,6 +1150,10 @@ async function openTextEditor(object: HTMLElement) {
 		}
 		session.input = createInlineTextField(object, body.text, body.runs);
 		session.revision = body.revision;
+		if (options.selectAll) {
+			if (session.input instanceof HTMLTextAreaElement) session.input.select();
+			else document.getSelection()?.selectAllChildren(session.input);
+		}
 		updateSaveStatus();
 		setTextMessage(textStatus);
 	} catch (error) {
@@ -1298,6 +1304,211 @@ async function insertEditorSlide(mode: 'add' | 'duplicate') {
 	}
 }
 
+type ObjectRequest = {
+	kind?: 'text' | 'rectangle' | 'ellipse' | 'image';
+	snippet?: string;
+	asset?: string;
+	alt?: string;
+	layout?: LayoutObject;
+};
+type ObjectClipboard = { slideId: string; snippet: string; layout?: LayoutObject };
+
+const imageInput = $<HTMLInputElement>('#image-input');
+const toolButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-insert]')];
+let objectClipboard: ObjectClipboard | undefined;
+let insertCount = 0;
+
+/** Wait for queued layout saves so a source edit starts from the latest revision. */
+async function settleSlide(state: SlideState): Promise<void> {
+	if (state.conflict) throw new Error('Resolve the external change on this slide first.');
+	window.clearTimeout(state.saveTimer);
+	if (state.saving) await state.savePromise;
+	if (state.dirty) await saveLayout(state);
+	if (state.conflict) throw new Error('Resolve the external change on this slide first.');
+	if (state.dirty || state.lastError) throw new Error(state.lastError || 'Could not save the slide layout.');
+}
+
+/**
+ * Run a request that changes a slide's source, then show the returned project.
+ * The request receives the slide's current revision.
+ */
+async function mutateSlideSource<T extends object = object>(
+	failure: string,
+	request: (state: SlideState) => Promise<Response>,
+): Promise<(T & { project: Project }) | undefined> {
+	const state = currentState();
+	if (!state || !project || slideMutation) return undefined;
+	slideMutation = true;
+	updateSlideActions();
+	try {
+		await Promise.all([...slideStates.values()].map((slide) => slide.saving ? slide.savePromise : undefined));
+		await settleSlide(state);
+		const response = await request(state);
+		const body = await response.json().catch(() => ({})) as T & { project?: Project; error?: string };
+		if (response.status === 409) {
+			slideMutation = false;
+			await refreshProject();
+		}
+		if (!response.ok || body.error) throw new Error(body.error || failure);
+		const nextProject = (body.project ?? body) as Project;
+		installProject(nextProject);
+		if (currentId === state.slide.id) await renderActiveSlide();
+		return { ...body, project: nextProject };
+	} catch (error) {
+		showToast(error instanceof Error ? error.message : failure);
+		return undefined;
+	} finally {
+		slideMutation = false;
+		updateSlideActions();
+	}
+}
+
+function jsonRequest(path: string, method: string, body: unknown) {
+	return fetch(api(path), { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+}
+
+function defaultObjectLayout(kind: ObjectRequest['kind']): LayoutObject {
+	const width = project?.width ?? 1920;
+	const height = project?.height ?? 1080;
+	const size = kind === 'text' ? { width: Math.round(width * 0.45), height: Math.round(height * 0.12) }
+		: { width: Math.round(width * 0.28), height: Math.round(height * 0.3) };
+	const offset = (insertCount++ % 6) * Math.round(width / 64);
+	const layout: LayoutObject = {
+		position: { x: Math.round((width - size.width) / 2) + offset, y: Math.round((height - size.height) / 2) + offset },
+		size,
+	};
+	if (kind === 'text') layout.style = { fontSize: Math.round(height / 18) };
+	else if (kind === 'rectangle' || kind === 'ellipse') layout.style = { background: '#dce8f5', borderColor: '#36597d' };
+	return layout;
+}
+
+async function insertObject(request: ObjectRequest, options: { editText?: boolean } = {}) {
+	if (textEdit) {
+		finishTextEditThen(() => void insertObject(request, options));
+		return;
+	}
+	const result = await mutateSlideSource<{ objectId?: string }>('Could not add the object.', (state) =>
+		jsonRequest('api/objects', 'POST', { id: state.slide.id, revision: state.revision, ...request }));
+	if (!result) return;
+	if (result.objectId) {
+		selectCanvasObject(result.objectId);
+		bringSelectedObjectIntoView();
+		const object = selectedElement();
+		if (options.editText && object?.matches(textObjectSelector)) await openTextEditor(object, { selectAll: true });
+	}
+	showToast(request.snippet ? 'Pasted' : 'Object added');
+}
+
+function insertStandardObject(kind: Exclude<ObjectRequest['kind'], 'image' | undefined>) {
+	void insertObject({ kind, layout: defaultObjectLayout(kind) }, { editText: kind === 'text' });
+}
+
+function readFileAsBase64(file: File): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''));
+		reader.onerror = () => reject(reader.error ?? new Error('Could not read the image.'));
+		reader.readAsDataURL(file);
+	});
+}
+
+function imageDimensions(file: File): Promise<{ width: number; height: number }> {
+	return new Promise((resolve) => {
+		const url = URL.createObjectURL(file);
+		const image = new window.Image();
+		image.onload = () => {
+			resolve({ width: image.naturalWidth || 640, height: image.naturalHeight || 360 });
+			URL.revokeObjectURL(url);
+		};
+		image.onerror = () => {
+			resolve({ width: 640, height: 360 });
+			URL.revokeObjectURL(url);
+		};
+		image.src = url;
+	});
+}
+
+/** Upload an image into the project and place it, centered on `point` when given. */
+async function insertImageFile(file: File, point?: { x: number; y: number }) {
+	if (!project || !currentState()) return;
+	if (!file.type.startsWith('image/')) {
+		showToast('Choose an image file.');
+		return;
+	}
+	try {
+		const [data, natural] = await Promise.all([readFileAsBase64(file), imageDimensions(file)]);
+		const response = await jsonRequest('api/assets', 'POST', { name: file.name || 'image.png', data });
+		const body = await response.json() as { path?: string; error?: string };
+		if (!response.ok || !body.path) throw new Error(body.error || 'Could not store the image.');
+		const scale = Math.min(1, (project.width * 0.5) / natural.width, (project.height * 0.6) / natural.height);
+		const size = { width: Math.max(1, Math.round(natural.width * scale)), height: Math.max(1, Math.round(natural.height * scale)) };
+		const center = point ?? { x: project.width / 2, y: project.height / 2 };
+		const layout: LayoutObject = {
+			position: { x: Math.round(center.x - size.width / 2), y: Math.round(center.y - size.height / 2) },
+			size,
+		};
+		const alt = file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
+		await insertObject({ kind: 'image', asset: body.path, alt, layout });
+	} catch (error) {
+		showToast(error instanceof Error ? error.message : 'Could not add the image.');
+	}
+}
+
+/** The movable object that contains the selection, such as the table around a cell. */
+function selectedMovableId(): string | undefined {
+	return selectedElement()?.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
+}
+
+async function deleteSelectedObject() {
+	const objectId = selectedMovableId();
+	if (!objectId) return;
+	if (textEdit) return;
+	const result = await mutateSlideSource('Could not delete the object.', (state) =>
+		jsonRequest('api/objects', 'DELETE', { id: state.slide.id, revision: state.revision, objectIds: [objectId] }));
+	if (!result) return;
+	selectCanvasObject('');
+	showToast('Object deleted');
+}
+
+async function copySelectedObject(): Promise<boolean> {
+	const objectId = selectedMovableId();
+	const state = currentState();
+	if (!objectId || !state) return false;
+	try {
+		if (state.dirty || state.saving) await settleSlide(state);
+		const query = new URLSearchParams({ id: state.slide.id, objectId });
+		const response = await fetch(`${api('api/objects')}?${query}`, { cache: 'no-store' });
+		const body = await response.json() as { snippet?: string; layout?: LayoutObject; error?: string };
+		if (!response.ok || typeof body.snippet !== 'string') throw new Error(body.error || 'Could not copy the object.');
+		objectClipboard = { slideId: state.slide.id, snippet: body.snippet, ...(body.layout ? { layout: body.layout } : {}) };
+		void navigator.clipboard?.writeText(body.snippet).catch(() => undefined);
+		return true;
+	} catch (error) {
+		showToast(error instanceof Error ? error.message : 'Could not copy the object.');
+		return false;
+	}
+}
+
+async function pasteObject() {
+	const clipboard = objectClipboard;
+	if (!clipboard || !currentState()) return;
+	const layout = clipboard.layout ? clone(clipboard.layout) : undefined;
+	if (layout?.position && clipboard.slideId === currentId) {
+		const step = Math.round((project?.width ?? 1920) / 64);
+		layout.position = { x: layout.position.x + step, y: layout.position.y + step };
+		clipboard.layout = clone(layout);
+	}
+	await insertObject({ snippet: clipboard.snippet, ...(layout ? { layout } : {}) });
+}
+
+async function cutSelectedObject() {
+	if (await copySelectedObject()) await deleteSelectedObject();
+}
+
+async function duplicateSelectedObject() {
+	if (await copySelectedObject()) await pasteObject();
+}
+
 async function reloadExternal() {
 	const state = currentState();
 	if (!state) return;
@@ -1412,6 +1623,19 @@ function objectMenuEntries(object: HTMLElement): ContextMenuEntry[] {
 		});
 		entries.push({ type: 'separator' });
 	}
+	const movable = object.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
+	if (movable) {
+		const busy = !state || state.conflict || slideMutation;
+		const select = (action: () => void) => () => runOnObject(slideId, objectId ?? movable, () => action());
+		entries.push(
+			{ label: 'Cut', shortcut: `${shortcutModifier}X`, disabled: busy, action: select(() => void cutSelectedObject()) },
+			{ label: 'Copy', shortcut: `${shortcutModifier}C`, disabled: !state, action: select(() => void copySelectedObject()) },
+			{ label: 'Paste', shortcut: `${shortcutModifier}V`, disabled: busy || !objectClipboard, action: () => runOnSlide(slideId, () => void pasteObject()) },
+			{ label: 'Duplicate', disabled: busy, action: select(() => void duplicateSelectedObject()) },
+			{ label: 'Delete', shortcut: '⌫', disabled: busy, action: select(() => void deleteSelectedObject()) },
+			{ type: 'separator' },
+		);
+	}
 	return [...entries, ...slideMenuEntries(slideId)];
 }
 
@@ -1421,6 +1645,8 @@ function canvasMenuEntries(anchor?: { x: number; y: number }): ContextMenuEntry[
 		{ label: 'Zoom in', disabled, action: () => setZoom(activeScale() * 1.12, anchor) },
 		{ label: 'Zoom out', disabled, action: () => setZoom(activeScale() / 1.12, anchor) },
 		{ label: 'Fit slide to view', disabled, action: setFitZoom },
+		{ type: 'separator' },
+		{ label: 'Paste', shortcut: `${shortcutModifier}V`, disabled: disabled || !objectClipboard || slideMutation, action: () => void pasteObject() },
 		{ type: 'separator' },
 		...slideMenuEntries(currentId),
 	];
@@ -1557,6 +1783,51 @@ window.addEventListener('pointerdown', (event) => {
 }, true);
 document.addEventListener('contextmenu', openEditorContextMenu);
 
+for (const button of toolButtons) {
+	button.addEventListener('click', () => {
+		const kind = button.dataset.insert;
+		if (kind === 'image') imageInput.click();
+		else if (kind === 'text' || kind === 'rectangle' || kind === 'ellipse') insertStandardObject(kind);
+	});
+}
+imageInput.addEventListener('change', () => {
+	const [file] = imageInput.files ?? [];
+	imageInput.value = '';
+	if (file) void insertImageFile(file);
+});
+stageArea.addEventListener('dragover', (event) => {
+	if (!event.dataTransfer?.types.includes('Files') || !currentSlide()) return;
+	event.preventDefault();
+	event.dataTransfer.dropEffect = 'copy';
+	stageArea.classList.add('is-file-over');
+});
+stageArea.addEventListener('dragleave', (event) => {
+	if (!stageArea.contains(event.relatedTarget as Node | null)) stageArea.classList.remove('is-file-over');
+});
+stageArea.addEventListener('drop', (event) => {
+	stageArea.classList.remove('is-file-over');
+	const file = [...(event.dataTransfer?.files ?? [])].find((candidate) => candidate.type.startsWith('image/'));
+	if (!file) return;
+	event.preventDefault();
+	const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
+	const rect = canvas?.getBoundingClientRect();
+	const point = rect && project ? {
+		x: (event.clientX - rect.left) / (rect.width / project.width),
+		y: (event.clientY - rect.top) / (rect.height / project.height),
+	} : undefined;
+	void insertImageFile(file, point);
+});
+let pendingInternalPaste = 0;
+document.addEventListener('paste', (event) => {
+	const target = eventTargetElement(event);
+	if (textEdit || target?.closest(nativeContextMenuSelector)) return;
+	const file = [...(event.clipboardData?.files ?? [])].find((candidate) => candidate.type.startsWith('image/'));
+	if (!file) return;
+	event.preventDefault();
+	window.clearTimeout(pendingInternalPaste);
+	void insertImageFile(file);
+});
+
 addSlideButton.addEventListener('click', () => void insertEditorSlide('add'));
 duplicateSlideButton.addEventListener('click', () => void insertEditorSlide('duplicate'));
 $('#save-button').addEventListener('click', () => {
@@ -1653,6 +1924,45 @@ window.addEventListener('keydown', (event) => {
 	const targetElement = target instanceof Element ? target : null;
 	const inObjectList = Boolean(targetElement?.closest('#object-list'));
 	const inSlideList = Boolean(targetElement?.closest('#slide-list'));
+	const modifier = event.metaKey || event.ctrlKey;
+	const textSelected = !(document.getSelection()?.isCollapsed ?? true);
+	if (modifier && !event.altKey && !event.shiftKey && !inSlideList) {
+		const key = event.key.toLowerCase();
+		if (key === 'c' && selectedMovableId() && !textSelected) {
+			event.preventDefault();
+			void copySelectedObject().then((copied) => { if (copied) showToast('Copied'); });
+			return;
+		}
+		if (key === 'x' && selectedMovableId() && !textSelected) {
+			event.preventDefault();
+			void cutSelectedObject();
+			return;
+		}
+		if (key === 'v' && objectClipboard) {
+			// A paste event carrying an image file replaces this internal paste.
+			window.clearTimeout(pendingInternalPaste);
+			pendingInternalPaste = window.setTimeout(() => void pasteObject(), 60);
+			return;
+		}
+	}
+	if ((event.key === 'Delete' || event.key === 'Backspace') && !modifier && !inSlideList && selectedMovableId()) {
+		event.preventDefault();
+		void deleteSelectedObject();
+		return;
+	}
+	if (!modifier && !event.altKey && !inSlideList && !inObjectList && currentSlide() && !slideMutation) {
+		const tool = ({ t: 'text', r: 'rectangle', o: 'ellipse' } as const)[event.key.toLowerCase() as 't' | 'r' | 'o'];
+		if (tool) {
+			event.preventDefault();
+			insertStandardObject(tool);
+			return;
+		}
+		if (event.key.toLowerCase() === 'i') {
+			event.preventDefault();
+			imageInput.click();
+			return;
+		}
+	}
 	const focusedCanvasObject = targetElement?.closest<HTMLElement>('.slide-canvas [data-object-id], .slide-canvas [data-text-target]');
 	const verticalArrow = event.key === 'ArrowUp' || event.key === 'ArrowDown';
 	const focusedSelection = Boolean(focusedCanvasObject && selected && canvasObjectId(focusedCanvasObject) === selectedObjectId);

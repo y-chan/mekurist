@@ -14,7 +14,19 @@ import matter from 'gray-matter';
 import { createProcessor } from '@mdx-js/mdx';
 import remarkFrontmatter from 'remark-frontmatter';
 import { readMdxTextContent, replaceMdxText } from './mdx-text.js';
-import { anchorMarkdownObjects, readMarkdownText, replaceMarkdownText } from './markdown-text.js';
+import { anchorMarkdownObjects, locateMarkdownBlock, readMarkdownText, replaceMarkdownText } from './markdown-text.js';
+import {
+  appendSource,
+  assertParsable,
+  convertMarkdownToMdx,
+  listJsxObjects,
+  prepareSnippet,
+  readObjectSource,
+  removeObjectSource,
+  SAFE_OBJECT_ID,
+  sourceObjectIds,
+  uniqueObjectId,
+} from './objects.js';
 
 export type Transition = 'none' | 'fade' | 'magic-move' | 'text-only';
 
@@ -39,7 +51,7 @@ export interface Slide {
   transition?: Transition;
   /** Source format inferred from slides/<id>.md or slides/<id>.mdx. */
   format?: 'md' | 'mdx';
-  /** True when ordinary Markdown blocks in a shared MDX project file are editable. */
+  /** True when ordinary Markdown blocks in an MDX slide are editable on the canvas. */
   editableMarkdown?: boolean;
   /** Asset paths in presentation.mdx resolve from the project root. */
   assetRoot?: 'project' | 'slides';
@@ -163,8 +175,8 @@ export async function saveLayout(
     if (snapshot.storageFormat === 'single-mdx') {
       source = ensureSlideMarker(source, input.id, current.manifestSlide.transition);
       source = editSource(() => anchorMarkdownObjects(source, input.id, positioned, 'mdx'));
-    } else if (original.format === 'md') {
-      source = editSource(() => anchorMarkdownObjects(original.text, input.id, positioned));
+    } else {
+      source = editSource(() => anchorMarkdownObjects(original.text, input.id, positioned, original.format));
     }
     let expectedRevision = input.revision;
     if (source !== original.text) {
@@ -275,6 +287,350 @@ export async function saveSlideText(
   });
 }
 
+export type NewObjectKind = 'text' | 'rectangle' | 'ellipse' | 'image';
+
+export interface InsertObjectInput {
+  id: string;
+  revision: string;
+  /** Create a standard component, or paste a snippet copied with readSlideObject. */
+  kind?: NewObjectKind;
+  snippet?: string;
+  /** Project path of an image under public/, such as `assets/images/photo.webp`. */
+  asset?: string;
+  alt?: string;
+  layout?: unknown;
+}
+
+const ASSET_PATH = /^assets\/(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}\/)*[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/u;
+const IMAGE_EXTENSIONS = new Set(['.apng', '.avif', '.gif', '.jpeg', '.jpg', '.png', '.svg', '.webp']);
+const MAX_ASSET_BYTES = 20 * 1024 * 1024;
+
+/** Insert a standard component or a copied object after the slide's content. */
+export async function insertSlideObject(
+  projectRoot: string,
+  input: InsertObjectInput,
+): Promise<{ project: Project; objectId: string }> {
+  const layoutInput = input.layout === undefined ? {} : input.layout;
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    const slide = snapshot.slides.get(input.id);
+    if (!slide || slide.projectSlide.revision !== input.revision) throw new RevisionConflictError();
+
+    const original = slide.sourceFile;
+    const text = original.format === 'md' ? editSource(() => convertMarkdownToMdx(original.text)) : original.text;
+    const taken = editSource(() => sourceObjectIds(text, input.id, 'mdx'));
+    for (const id of Object.keys(slide.layout.objects)) taken.add(id);
+
+    let snippet: string;
+    let objectId = '';
+    if (input.snippet !== undefined) {
+      if (input.kind !== undefined) throw new ProjectStoreError('Send either a kind or a snippet.');
+      const prepared = editSource(() => prepareSnippet(String(input.snippet)));
+      if (prepared.id) {
+        objectId = uniqueObjectId(SAFE_OBJECT_ID.test(prepared.id) ? prepared.id : 'object', taken);
+        snippet = prepared.rename(objectId);
+      } else snippet = prepared.text;
+    } else {
+      const base = input.kind === 'text' ? 'text' : input.kind === 'image' ? 'image' : 'shape';
+      objectId = uniqueObjectId(base, taken);
+      snippet = objectSnippet(input, objectId, slide.projectSlide.assetRoot ?? 'slides');
+    }
+
+    let updated = editSource(() => appendSource(text, snippet));
+    editSource(() => assertParsable(updated, 'mdx'));
+    if (snapshot.storageFormat === 'single-mdx') updated = ensureSlideMarker(updated, input.id, slide.manifestSlide.transition);
+
+    let layout = slide.layout;
+    if (objectId) {
+      const placed = validateLayout({ version: 1, objects: { [objectId]: layoutInput } });
+      layout = { version: 1, objects: { ...slide.layout.objects, ...placed.objects } };
+    }
+    await commitSlideFiles(snapshot, slide, input.revision, { text: updated, format: 'mdx', layout });
+    return { project: await readProject(snapshot.root), objectId };
+  });
+}
+
+function objectSnippet(input: InsertObjectInput, id: string, assetRoot: 'project' | 'slides'): string {
+  switch (input.kind) {
+    case 'text': return `<Text id="${id}">Text</Text>`;
+    case 'rectangle': return `<Shape id="${id}" />`;
+    case 'ellipse': return `<Shape id="${id}" shape="ellipse" />`;
+    case 'image': {
+      if (typeof input.asset !== 'string' || !ASSET_PATH.test(input.asset)) {
+        throw new ProjectStoreError('Choose an image stored under public/assets/.');
+      }
+      const alt = typeof input.alt === 'string' ? input.alt.replace(/[\0-\x1f"{}<>]/gu, '').trim().slice(0, 300) : '';
+      const src = `${assetRoot === 'project' ? './' : '../'}${input.asset}`;
+      return `<Image id="${id}" src="${src}" alt="${alt}" />`;
+    }
+    default: throw new ProjectStoreError('Unsupported object kind.');
+  }
+}
+
+/** Remove objects from the slide source and their entries from the layout. */
+export async function deleteSlideObjects(
+  projectRoot: string,
+  input: { id: string; revision: string; objectIds: string[] },
+): Promise<Project> {
+  if (!input.objectIds.length || input.objectIds.length > 500) throw new ProjectStoreError('Choose the objects to delete.');
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    const slide = snapshot.slides.get(input.id);
+    if (!slide || slide.projectSlide.revision !== input.revision) throw new RevisionConflictError();
+    const { format } = slide.sourceFile;
+    let updated = slide.sourceFile.text;
+    // Markdown block IDs depend on block order, so locate every range before
+    // removing any of them and remove from the end of the file.
+    const ranges = input.objectIds.map((objectId) => ({
+      objectId,
+      start: editSource(() => objectStart(slide.sourceFile.text, objectId, input.id, format)),
+    })).sort((left, right) => right.start - left.start);
+    for (const { objectId } of ranges) {
+      updated = editSource(() => removeObjectSource(updated, objectId, input.id, format));
+    }
+    editSource(() => assertParsable(updated, format));
+    if (snapshot.storageFormat === 'single-mdx') updated = ensureSlideMarker(updated, input.id, slide.manifestSlide.transition);
+    const objects = { ...slide.layout.objects };
+    for (const objectId of input.objectIds) delete objects[objectId];
+    await commitSlideFiles(snapshot, slide, input.revision, { text: updated, layout: { version: 1, objects } });
+    return readProject(snapshot.root);
+  });
+}
+
+function objectStart(source: string, objectId: string, slideId: string, format: 'md' | 'mdx'): number {
+  const jsx = format === 'mdx' ? listJsxObjects(source).find((object) => object.id === objectId) : undefined;
+  if (jsx) return jsx.start;
+  const block = locateMarkdownBlock(source, slideId, objectId, format);
+  if (!block) throw new Error(`Object "${objectId}" was not found in the slide source.`);
+  return block.start;
+}
+
+/** Read the source and layout of one object so it can be pasted elsewhere. */
+export async function readSlideObject(
+  projectRoot: string,
+  input: { id: string; objectId: string },
+): Promise<{ snippet: string; layout?: LayoutObject }> {
+  const snapshot = await readProjectSnapshot(projectRoot);
+  const slide = snapshot.slides.get(input.id);
+  if (!slide) throw new ProjectStoreError('Slide was not found.', 404);
+  const snippet = editSource(() => readObjectSource(slide.sourceFile.text, input.objectId, input.id, slide.sourceFile.format));
+  const layout = slide.layout.objects[input.objectId];
+  return { snippet, ...(layout ? { layout } : {}) };
+}
+
+/** Replace one slide's source and layout, for example to undo an edit. */
+export async function restoreSlideContent(
+  projectRoot: string,
+  input: { id: string; revision: string; source: string; layout: unknown; format?: 'md' | 'mdx' },
+): Promise<Project> {
+  const layout = validateLayout(input.layout);
+  if (typeof input.source !== 'string' || input.source.includes('\0') || !input.source.isWellFormed()) {
+    throw new ProjectStoreError('The slide source is not valid text.');
+  }
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    const slide = snapshot.slides.get(input.id);
+    if (!slide || slide.projectSlide.revision !== input.revision) throw new RevisionConflictError();
+    const format = snapshot.storageFormat === 'single-mdx' ? 'mdx' : input.format ?? slide.sourceFile.format;
+    editSource(() => assertParsable(input.source, format));
+    let text = input.source;
+    if (snapshot.storageFormat === 'single-mdx') text = ensureSlideMarker(text, input.id, slide.manifestSlide.transition);
+    await commitSlideFiles(snapshot, slide, input.revision, { text, format, layout });
+    return readProject(snapshot.root);
+  });
+}
+
+/**
+ * Write a slide's source and layout. The source is written first; if the
+ * layout cannot be written, the original source is restored.
+ */
+async function commitSlideFiles(
+  snapshot: ProjectSnapshot,
+  slide: SnapshotSlide,
+  revision: string,
+  next: { text: string; format?: 'md' | 'mdx'; layout: SlideLayout },
+): Promise<void> {
+  const original = slide.sourceFile;
+  const format = next.format ?? original.format;
+  const sourceChanged = next.text !== original.text || format !== original.format;
+  const layoutBytes = serializeLayout(next.layout);
+  const layoutChanged = slide.layoutBytes
+    ? !slide.layoutBytes.equals(layoutBytes)
+    : Object.keys(next.layout.objects).length > 0;
+  if (!sourceChanged && !layoutChanged) return;
+
+  const id = slide.projectSlide.id;
+  let rollback: (() => Promise<void>) | undefined;
+  if (sourceChanged) {
+    const bytes = encodeSource(original, next.text);
+    if (format !== original.format) {
+      if (snapshot.storageFormat !== 'split') throw new ProjectStoreError('Single-file slides are always MDX.');
+      const target = `slides/${id}.${format}`;
+      await assertSafeDestination(snapshot.root, original.relativePath, false);
+      await assertSafeDirectory(snapshot.root, 'slides');
+      const latest = await readProjectSnapshot(snapshot.root);
+      if (latest.slides.get(id)?.projectSlide.revision !== revision) throw new RevisionConflictError();
+      await atomicWriteNew(safeJoin(snapshot.root, target), bytes);
+      await unlink(safeJoin(snapshot.root, original.relativePath));
+      rollback = async () => {
+        await atomicWriteNew(safeJoin(snapshot.root, original.relativePath), original.bytes);
+        await unlink(safeJoin(snapshot.root, target));
+      };
+    } else {
+      await writeSlideSource(snapshot, slide, next.text, bytes, revision);
+      rollback = () => restoreSlideSource(snapshot, slide);
+    }
+  }
+  if (!layoutChanged) return;
+
+  const expected = sourceChanged ? (await readProjectSnapshot(snapshot.root)).slides.get(id) : slide;
+  if (!expected || expected.sourceFile.text !== next.text) {
+    throw new RevisionConflictError();
+  }
+  const layoutFile = `slides/${id}.layout.json`;
+  try {
+    await ensureSlidesDirectory(snapshot.root);
+    await assertSafeDestination(snapshot.root, layoutFile, true);
+    await atomicWrite(safeJoin(snapshot.root, layoutFile), layoutBytes, async () => {
+      const latest = await readProjectSnapshot(snapshot.root);
+      if (latest.slides.get(id)?.projectSlide.revision !== expected.projectSlide.revision) throw new RevisionConflictError();
+      await assertSafeDestination(snapshot.root, layoutFile, true);
+    });
+  } catch (error) {
+    await rollback?.().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function restoreSlideSource(snapshot: ProjectSnapshot, slide: SnapshotSlide): Promise<void> {
+  if (snapshot.storageFormat === 'single-mdx') {
+    await atomicWrite(snapshot.manifestPath, snapshot.manifestBytes);
+    return;
+  }
+  await atomicWrite(safeJoin(snapshot.root, slide.sourceFile.relativePath), slide.sourceFile.bytes);
+}
+
+/** Remove a slide, its source and its layout file. */
+export async function deleteSlide(
+  projectRoot: string,
+  input: { id: string; revision: string },
+): Promise<Project> {
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    const slide = snapshot.slides.get(input.id);
+    if (!slide || slide.projectSlide.revision !== input.revision) throw new RevisionConflictError();
+    const layoutFile = `slides/${input.id}.layout.json`;
+    if (snapshot.storageFormat === 'single-mdx') {
+      const range = slide.sourceFile.container!;
+      const text = snapshot.singleFileText!;
+      const updated = text.slice(0, range.start) + text.slice(range.end);
+      await atomicWrite(snapshot.manifestPath, encodeWholeSource(snapshot.manifestBytes, updated), async () => {
+        const latest = await readProjectSnapshot(snapshot.root);
+        if (!latest.manifestBytes.equals(snapshot.manifestBytes)) throw new RevisionConflictError();
+        await assertSafeDestination(snapshot.root, 'presentation.mdx', false);
+      });
+    } else {
+      const manifest = { ...snapshot.manifest, slides: snapshot.manifest.slides.filter((candidate) => candidate.id !== input.id) };
+      await atomicWrite(snapshot.manifestPath, serializeManifest(manifest), async () => {
+        const latest = await readProjectSnapshot(snapshot.root);
+        if (!latest.manifestBytes.equals(snapshot.manifestBytes) ||
+            latest.slides.get(input.id)?.projectSlide.revision !== input.revision) throw new RevisionConflictError();
+        await assertSafeDestination(snapshot.root, 'presentation.json', false);
+      });
+      await assertSafeDestination(snapshot.root, slide.sourceFile.relativePath, false);
+      await unlink(safeJoin(snapshot.root, slide.sourceFile.relativePath));
+    }
+    if (slide.layoutBytes) {
+      await assertSafeDestination(snapshot.root, layoutFile, false);
+      await unlink(safeJoin(snapshot.root, layoutFile)).catch((error) => {
+        if (!isCode(error, 'ENOENT')) throw error;
+      });
+    }
+    return readProject(snapshot.root);
+  });
+}
+
+/** Move a slide to a new position in the slide order. */
+export async function moveSlide(
+  projectRoot: string,
+  input: { id: string; toIndex: number },
+): Promise<Project> {
+  if (!Number.isInteger(input.toIndex) || input.toIndex < 0) throw new ProjectStoreError('Choose a valid slide position.');
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    const from = snapshot.manifest.slides.findIndex((slide) => slide.id === input.id);
+    if (from < 0) throw new RevisionConflictError('The slide no longer exists.');
+    const toIndex = Math.min(input.toIndex, snapshot.manifest.slides.length - 1);
+    if (from === toIndex) return snapshot.project;
+    if (snapshot.storageFormat === 'single-mdx') {
+      const text = snapshot.singleFileText!;
+      const ordered = snapshot.manifest.slides.map((slide) => snapshot.slides.get(slide.id)!);
+      const lineEnding = text.includes('\r\n') ? '\r\n' : '\n';
+      const sections = ordered.map((slide) => {
+        const { start, end } = slide.sourceFile.container!;
+        // Each moved section needs its own marker so its ID survives the move.
+        const section = ensureSlideMarker(text.slice(start, end), slide.projectSlide.id, slide.manifestSlide.transition);
+        return section.replace(/\s*$/u, '') + lineEnding;
+      });
+      const [moved] = sections.splice(from, 1);
+      sections.splice(toIndex, 0, moved!);
+      const firstStart = ordered[0]!.sourceFile.container!.start;
+      const updated = text.slice(0, firstStart) + sections.join(lineEnding);
+      await atomicWrite(snapshot.manifestPath, encodeWholeSource(snapshot.manifestBytes, updated), async () => {
+        const latest = await readProjectSnapshot(snapshot.root);
+        if (!latest.manifestBytes.equals(snapshot.manifestBytes)) throw new RevisionConflictError();
+        await assertSafeDestination(snapshot.root, 'presentation.mdx', false);
+      });
+    } else {
+      const slides = [...snapshot.manifest.slides];
+      const [moved] = slides.splice(from, 1);
+      slides.splice(toIndex, 0, moved!);
+      await atomicWrite(snapshot.manifestPath, serializeManifest({ ...snapshot.manifest, slides }), async () => {
+        const latest = await readProjectSnapshot(snapshot.root);
+        if (!latest.manifestBytes.equals(snapshot.manifestBytes)) throw new RevisionConflictError();
+        await assertSafeDestination(snapshot.root, 'presentation.json', false);
+      });
+    }
+    return readProject(snapshot.root);
+  });
+}
+
+/** Store an uploaded image under public/assets/images and return its project path. */
+export async function saveImageAsset(
+  projectRoot: string,
+  input: { name: string; data: Buffer },
+): Promise<{ path: string }> {
+  if (!input.data.byteLength || input.data.byteLength > MAX_ASSET_BYTES) throw new ProjectStoreError('Images must be smaller than 20 MiB.', 413);
+  const parsed = path.parse(path.basename(String(input.name)));
+  const extension = parsed.ext.toLowerCase();
+  if (!IMAGE_EXTENSIONS.has(extension)) throw new ProjectStoreError('Choose a PNG, JPEG, GIF, WebP, AVIF or SVG image.');
+  const stem = parsed.name.normalize('NFKD').replace(/[^A-Za-z0-9_-]+/gu, '-').replace(/^[-_]+|-+$/gu, '').slice(0, 80) || 'image';
+  return withProjectMutationLock(projectRoot, async () => {
+    const root = await realpath(path.resolve(projectRoot));
+    for (const directory of ['public', 'public/assets', 'public/assets/images']) {
+      await mkdir(safeJoin(root, directory)).catch((error) => {
+        if (!isCode(error, 'EEXIST')) throw error;
+      });
+      await assertSafeDirectory(root, directory);
+    }
+    for (let suffix = 1; suffix < 1000; suffix++) {
+      const name = `${stem}${suffix > 1 ? `-${suffix}` : ''}${extension}`;
+      const relative = `public/assets/images/${name}`;
+      const existing = await readSafeFile(root, relative, true);
+      if (existing?.equals(input.data)) return { path: `assets/images/${name}` };
+      if (existing) continue;
+      try {
+        await atomicWriteNew(safeJoin(root, relative), input.data);
+      } catch (error) {
+        if (isCode(error, 'EEXIST')) continue;
+        throw error;
+      }
+      return { path: `assets/images/${name}` };
+    }
+    throw new ProjectStoreError('Could not choose a file name for the image.');
+  });
+}
+
 function editSource<T>(operation: () => T): T {
   try {
     return operation();
@@ -331,7 +687,7 @@ export async function createSlide(
     }
     const title = 'Untitled slide';
     return insertSlide(snapshot, { title }, {
-      format: 'md',
+      format: 'mdx',
       bytes: Buffer.from(`# ${title}\n`, 'utf8'),
     }, input.afterId);
   });
@@ -578,6 +934,7 @@ async function readProjectSnapshot(projectRoot: string): Promise<ProjectSnapshot
       bytes: sourceBytes,
       text: decodeUtf8(sourceBytes, sourceRelative),
       format: hasMd ? 'md' : 'mdx',
+      ...(hasMd ? {} : { editableMarkdown: true }),
     };
 
     const layoutRelative = `slides/${manifestSlide.id}.layout.json`;
@@ -592,6 +949,7 @@ async function readProjectSnapshot(projectRoot: string): Promise<ProjectSnapshot
       revision: calculateRevision(manifest, manifestSlide, sourceFile, layoutBytes),
       ...(manifestSlide.transition ? { transition: manifestSlide.transition } : {}),
       format: sourceFile.format,
+      ...(sourceFile.editableMarkdown ? { editableMarkdown: true } : {}),
       layout,
     };
     const snapshotSlide: SnapshotSlide = {

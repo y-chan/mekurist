@@ -59,6 +59,54 @@ function markdownObjects(tree: MarkdownNode, slideId: string) {
   });
 }
 
+function parseMarkdown(source: string, format: 'md' | 'mdx') {
+  const bom = Number(source.startsWith('﻿'));
+  return { bom, tree: (format === 'md' ? parser : mdxParser).parse(source.slice(bom)) as MarkdownNode };
+}
+
+/** IDs of the top-level Markdown blocks that can be placed on the canvas. */
+export function markdownBlockIds(source: string, slideId: string, format: 'md' | 'mdx' = 'md'): string[] {
+  return markdownObjects(parseMarkdown(source, format).tree, slideId).map(({ id }) => id);
+}
+
+/**
+ * Source range of one movable Markdown block. `start` includes its anchor
+ * comment; `contentStart` is where the block itself begins.
+ */
+export function locateMarkdownBlock(source: string, slideId: string, id: string, format: 'md' | 'mdx' = 'md') {
+  const { tree, bom } = parseMarkdown(source, format);
+  const children = tree.children ?? [];
+  const match = markdownObjects(tree, slideId).find((object) => object.id === id);
+  const contentStart = match?.node.position?.start.offset;
+  const end = match?.node.position?.end.offset;
+  if (!match || contentStart === undefined || end === undefined) return undefined;
+  const previous = children[children.indexOf(match.node) - 1];
+  const anchorStart = match.anchored ? previous?.position?.start.offset : undefined;
+  return { start: (anchorStart ?? contentStart) + bom, contentStart: contentStart + bom, end: end + bom };
+}
+
+/** The kind and text of each editable Markdown target, used to compare two parses. */
+export function markdownTextSignature(source: string, format: 'md' | 'mdx'): string[] {
+  return markdownRanges(source, format).map(({ kind, depth, text }) => `${kind}:${depth ?? ''}:${text}`);
+}
+
+/** HTML nodes in a Markdown file that MDX would not accept, apart from object anchors. */
+export function markdownHtmlNodes(source: string): string[] {
+  const { tree } = parseMarkdown(source, 'md');
+  const found: string[] = [];
+  const visit = (node: MarkdownNode) => {
+    if (node.type === 'html' && !markdownAnchorPattern.test(node.value ?? '')) found.push(node.value ?? '');
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(tree);
+  return found;
+}
+
+/** Rewrite Markdown object anchors as MDX comments. */
+export function convertMarkdownAnchorsToMdx(source: string): string {
+  return source.replace(/^<!-- mekurist:object (md-block-[a-f0-9]{24}) -->$/gmu, '{/* mekurist:object $1 */}');
+}
+
 export function markMarkdownTargets(slideId: string) {
   return () => (tree: MarkdownNode) => {
     textTargets(tree).forEach((node, index) => {

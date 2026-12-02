@@ -16,7 +16,7 @@ test('adds and edits a new slide, then presents its LaTeX from a static build', 
   await expect(slides).toHaveCount(previousCount + 1);
   const id = (await canvas.getAttribute('data-slide-id'))!;
   await expect(slides.nth(1)).toHaveAttribute('data-slide-id', id);
-  const sourcePath = path.join(workspace.root, 'slides', `${id}.md`);
+  const sourcePath = path.join(workspace.root, 'slides', `${id}.mdx`);
   expect(await readFile(sourcePath, 'utf8')).toBe('# Untitled slide\n');
 
   await heading.dblclick();
