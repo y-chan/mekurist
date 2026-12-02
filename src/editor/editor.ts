@@ -23,6 +23,9 @@ type SlideState = {
 	saveTimer?: number;
 	remoteSlide?: Slide;
 	lastError?: string;
+	/** The layout as of the last undo step, used to record the next one. */
+	historyBase: Layout;
+	historyTimer?: number;
 };
 type Box = { x: number; y: number; width: number; height: number };
 type DragState = {
@@ -143,6 +146,7 @@ function installProject(nextProject: Project, savedTextSlideId?: string) {
 				saving: false,
 				queued: false,
 				conflict: false,
+				historyBase: clone(layout),
 			});
 		} else if (state.slide.revision !== slide.revision) {
 			// The text endpoint leaves the layout file alone. Keep the draft if the
@@ -159,7 +163,10 @@ function installProject(nextProject: Project, savedTextSlideId?: string) {
 				state.slide = slide;
 				state.revision = slide.revision;
 				state.baseLayout = clone(incomingLayout);
-				if (!state.dirty) state.draft = clone(incomingLayout);
+				if (!state.dirty) {
+					state.draft = clone(incomingLayout);
+					state.historyBase = clone(incomingLayout);
+				}
 				state.conflict = false;
 				state.remoteSlide = undefined;
 			}
@@ -258,6 +265,7 @@ function updateSlideActions() {
 	addSlideButton.disabled = !project || slideMutation;
 	duplicateSlideButton.disabled = !currentState() || slideMutation;
 	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-insert]')) button.disabled = !currentState() || slideMutation;
+	if (document.querySelector('#undo-button')) updateHistoryButtons();
 }
 
 function updateSlideChrome() {
@@ -324,7 +332,11 @@ async function refreshProject() {
 			latest.slides.length === project.slides.length && latest.slides.every((slide, index) =>
 				slide.id === project?.slides[index].id && slide.revision === project.slides[index].revision)) return;
 		const oldCurrentRevision = currentState()?.revision;
+		const previousRevisions = new Map([...slideStates].map(([id, state]) => [id, state.revision]));
 		installProject(latest);
+		for (const [id, revision] of previousRevisions) {
+			if (slideStates.get(id)?.revision !== revision) dropHistory(id);
+		}
 		const newState = currentState();
 		if (newState && newState.revision !== oldCurrentRevision && !newState.conflict) await renderActiveSlide();
 	} catch (error) {
@@ -834,7 +846,8 @@ function onPointerMove(event: PointerEvent) {
 
 function onPointerUp(event: PointerEvent) {
 	if (!drag || event.pointerId !== drag.pointerId) return;
-	const { slide } = drag;
+	const { slide, mode, started } = drag;
+	if (started) window.setTimeout(() => commitLayoutHistory(slide, mode === 'resize' ? 'Resize' : 'Move'));
 	drag.canvas.querySelectorAll('.editor-snap-guide').forEach((guide) => guide.remove());
 	drag = null;
 	document.body.classList.remove('is-dragging-canvas');
@@ -873,6 +886,7 @@ function markLayoutChanged() {
 	updateSelectionInspector();
 	updateSaveStatus(state);
 	scheduleLayoutSave(state);
+	scheduleLayoutHistory(state);
 }
 
 function scheduleLayoutSave(state: SlideState) {
@@ -1425,7 +1439,14 @@ async function saveText() {
 			throw new Error('This slide changed on disk. Copy your text, then press Esc and reopen it to load the latest version.');
 		}
 		if (!response.ok || !body || body.error) throw new Error(body?.error || 'Could not save the text.');
+		const textState = slideStates.get(session.slideId);
+		const before = textState ? slideSnapshot(textState.slide) : undefined;
+		const beforeRevision = textState?.slide.revision;
 		installProject(body, session.slideId);
+		const afterSlide = slideStates.get(session.slideId)?.slide;
+		if (before && beforeRevision && afterSlide && afterSlide.revision !== beforeRevision) {
+			pushHistory({ kind: 'source', label: 'Edit text', slideId: session.slideId, before, after: slideSnapshot(afterSlide), beforeRevision, afterRevision: afterSlide.revision });
+		}
 		if (currentId === session.slideId) await renderActiveSlide();
 		const afterSave = session.afterSave;
 		endTextEdit(false);
@@ -1573,14 +1594,18 @@ async function settleSlide(state: SlideState): Promise<void> {
 async function mutateSlideSource<T extends object = object>(
 	failure: string,
 	request: (state: SlideState) => Promise<Response>,
+	historyLabel?: string,
 ): Promise<(T & { project: Project }) | undefined> {
 	const state = currentState();
 	if (!state || !project || slideMutation) return undefined;
 	slideMutation = true;
 	updateSlideActions();
 	try {
+		commitLayoutHistory(state);
 		await Promise.all([...slideStates.values()].map((slide) => slide.saving ? slide.savePromise : undefined));
 		await settleSlide(state);
+		const before = slideSnapshot(state.slide, state.draft);
+		const beforeRevision = state.revision;
 		const response = await request(state);
 		const body = await response.json().catch(() => ({})) as T & { project?: Project; error?: string };
 		if (response.status === 409) {
@@ -1590,6 +1615,13 @@ async function mutateSlideSource<T extends object = object>(
 		if (!response.ok || body.error) throw new Error(body.error || failure);
 		const nextProject = (body.project ?? body) as Project;
 		installProject(nextProject);
+		const updated = slideStates.get(state.slide.id);
+		if (historyLabel && updated && updated.revision !== beforeRevision) {
+			pushHistory({
+				kind: 'source', label: historyLabel, slideId: state.slide.id,
+				before, after: slideSnapshot(updated.slide), beforeRevision, afterRevision: updated.revision,
+			});
+		}
 		if (currentId === state.slide.id) await renderActiveSlide();
 		return { ...body, project: nextProject };
 	} catch (error) {
@@ -1626,7 +1658,7 @@ async function insertObject(request: ObjectRequest, options: { editText?: boolea
 		return;
 	}
 	const result = await mutateSlideSource<{ objectId?: string }>('Could not add the object.', (state) =>
-		jsonRequest('api/objects', 'POST', { id: state.slide.id, revision: state.revision, ...request }));
+		jsonRequest('api/objects', 'POST', { id: state.slide.id, revision: state.revision, ...request }), request.snippet ? 'Paste' : 'Add object');
 	if (!result) return;
 	if (result.objectId) {
 		selectCanvasObject(result.objectId);
@@ -1702,7 +1734,7 @@ async function deleteSelectedObject() {
 	if (!objectId) return;
 	if (textEdit) return;
 	const result = await mutateSlideSource('Could not delete the object.', (state) =>
-		jsonRequest('api/objects', 'DELETE', { id: state.slide.id, revision: state.revision, objectIds: [objectId] }));
+		jsonRequest('api/objects', 'DELETE', { id: state.slide.id, revision: state.revision, objectIds: [objectId] }), 'Delete');
 	if (!result) return;
 	selectCanvasObject('');
 	showToast('Object deleted');
@@ -1747,6 +1779,139 @@ async function duplicateSelectedObject() {
 	if (await copySelectedObject()) await pasteObject();
 }
 
+type SlideSnapshot = { source: string; layout: Layout; format?: 'md' | 'mdx' };
+type HistoryEntry =
+	| { kind: 'layout'; label: string; slideId: string; before: Layout; after: Layout }
+	| {
+		kind: 'source'; label: string; slideId: string;
+		before: SlideSnapshot; after: SlideSnapshot; beforeRevision: string; afterRevision: string;
+	};
+
+const undoStack: HistoryEntry[] = [];
+const redoStack: HistoryEntry[] = [];
+const undoButton = $<HTMLButtonElement>('#undo-button');
+const redoButton = $<HTMLButtonElement>('#redo-button');
+let historyBusy = false;
+
+function slideSnapshot(slide: Slide, layout: Layout = slide.layout): SlideSnapshot {
+	return { source: slide.source, layout: clone(layout), ...(slide.format ? { format: slide.format } : {}) };
+}
+
+/** JSON with sorted keys, so two layouts compare by content. */
+function canonicalJson(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+	if (value && typeof value === 'object') {
+		return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`).join(',')}}`;
+	}
+	return JSON.stringify(value);
+}
+
+function sameLayout(left: Layout, right: Layout) {
+	const objects = (layout: Layout) => Object.fromEntries(Object.entries(layout.objects).filter(([, spec]) => Object.keys(spec).length));
+	return canonicalJson(objects(left)) === canonicalJson(objects(right));
+}
+
+function updateHistoryButtons() {
+	const busy = historyBusy || slideMutation;
+	undoButton.disabled = busy || !undoStack.length;
+	redoButton.disabled = busy || !redoStack.length;
+	undoButton.title = undoStack.length ? `Undo ${undoStack.at(-1)!.label} (${shortcutModifier}Z)` : 'Undo';
+	redoButton.title = redoStack.length ? `Redo ${redoStack.at(-1)!.label} (${shortcutModifier}⇧Z)` : 'Redo';
+}
+
+function pushHistory(entry: HistoryEntry) {
+	undoStack.push(entry);
+	if (undoStack.length > 200) undoStack.shift();
+	redoStack.length = 0;
+	updateHistoryButtons();
+}
+
+/** Forget the steps of a slide that changed outside the editor. */
+function dropHistory(slideId: string) {
+	for (const stack of [undoStack, redoStack]) {
+		for (let index = stack.length - 1; index >= 0; index--) if (stack[index].slideId === slideId) stack.splice(index, 1);
+	}
+	updateHistoryButtons();
+}
+
+function scheduleLayoutHistory(state: SlideState) {
+	window.clearTimeout(state.historyTimer);
+	state.historyTimer = window.setTimeout(() => commitLayoutHistory(state), 600);
+}
+
+/** Record the layout changes made since the last step as one undo step. */
+function commitLayoutHistory(state: SlideState, label = 'Change layout') {
+	window.clearTimeout(state.historyTimer);
+	if (drag?.slide === state || slideStates.get(state.slide.id) !== state) return;
+	if (sameLayout(state.historyBase, state.draft)) return;
+	pushHistory({ kind: 'layout', label, slideId: state.slide.id, before: state.historyBase, after: clone(state.draft) });
+	state.historyBase = clone(state.draft);
+}
+
+async function stepHistory(direction: 'undo' | 'redo') {
+	if (historyBusy || slideMutation || drag || textEdit) return;
+	for (const state of slideStates.values()) commitLayoutHistory(state);
+	const entry = (direction === 'undo' ? undoStack : redoStack).pop();
+	if (!entry) return;
+	historyBusy = true;
+	updateHistoryButtons();
+	try {
+		if (await applyHistory(entry, direction)) {
+			(direction === 'undo' ? redoStack : undoStack).push(entry);
+			showToast(`${direction === 'undo' ? 'Undo' : 'Redo'} ${entry.label.toLowerCase()}`);
+		}
+	} finally {
+		historyBusy = false;
+		updateHistoryButtons();
+	}
+}
+
+async function applyHistory(entry: HistoryEntry, direction: 'undo' | 'redo'): Promise<boolean> {
+	if (!slideStates.has(entry.slideId)) {
+		showToast('That slide no longer exists.');
+		return false;
+	}
+	if (currentId !== entry.slideId) await selectSlide(entry.slideId);
+	const state = slideStates.get(entry.slideId);
+	if (!state || currentId !== entry.slideId) return false;
+	if (state.conflict) {
+		showToast('Resolve the external change on this slide first.');
+		return false;
+	}
+	if (entry.kind === 'layout') {
+		const [from, to] = direction === 'undo' ? [entry.after, entry.before] : [entry.before, entry.after];
+		if (!sameLayout(state.draft, from)) {
+			showToast('The layout changed since then.');
+			return false;
+		}
+		state.draft = clone(to);
+		state.historyBase = clone(to);
+		state.dirty = true;
+		state.epoch += 1;
+		state.lastError = undefined;
+		applyLayoutToCanvas();
+		updateSelectionInspector();
+		updateSaveStatus(state);
+		scheduleLayoutSave(state);
+		return true;
+	}
+	const target = direction === 'undo' ? entry.before : entry.after;
+	const expected = direction === 'undo' ? entry.afterRevision : entry.beforeRevision;
+	const result = await mutateSlideSource(`Could not ${direction}.`, async (current) => {
+		if (current.revision !== expected) throw new Error('This slide changed since then.');
+		return jsonRequest('api/slide-content', 'PUT', {
+			id: current.slide.id, revision: current.revision, source: target.source, layout: target.layout,
+			...(target.format ? { format: target.format } : {}),
+		});
+	});
+	const revision = slideStates.get(entry.slideId)?.revision;
+	if (!result || !revision) return false;
+	if (direction === 'undo') entry.beforeRevision = revision;
+	else entry.afterRevision = revision;
+	if (selectedObjectId && !selectedElement()) selectCanvasObject('');
+	return true;
+}
+
 async function reloadExternal() {
 	const state = currentState();
 	if (!state) return;
@@ -1756,6 +1921,8 @@ async function reloadExternal() {
 	state.revision = remote.revision;
 	state.baseLayout = emptyLayout(remote.layout);
 	state.draft = clone(state.baseLayout);
+	state.historyBase = clone(state.baseLayout);
+	dropHistory(state.slide.id);
 	state.dirty = false;
 	state.epoch += 1;
 	state.conflict = false;
@@ -1894,6 +2061,9 @@ function editorMenuEntries(): ContextMenuEntry[] {
 	const saveButton = $<HTMLButtonElement>('#save-button');
 	const dark = document.documentElement.dataset.editorTheme === 'dark';
 	return [
+		{ label: 'Undo', shortcut: `${shortcutModifier}Z`, disabled: undoButton.disabled, action: () => void stepHistory('undo') },
+		{ label: 'Redo', shortcut: `${shortcutModifier}⇧Z`, disabled: redoButton.disabled, action: () => void stepHistory('redo') },
+		{ type: 'separator' },
 		{ label: 'Save', shortcut: `${shortcutModifier}S`, disabled: saveButton.disabled, action: () => saveButton.click() },
 		{ label: dark ? 'Switch to light theme' : 'Switch to dark theme', action: () => $('#theme-toggle').click() },
 		{ type: 'separator' },
@@ -2021,6 +2191,8 @@ window.addEventListener('pointerdown', (event) => {
 }, true);
 document.addEventListener('contextmenu', openEditorContextMenu);
 
+undoButton.addEventListener('click', () => void stepHistory('undo'));
+redoButton.addEventListener('click', () => void stepHistory('redo'));
 for (const button of toolButtons) {
 	button.addEventListener('click', () => {
 		const kind = button.dataset.insert;
@@ -2154,6 +2326,13 @@ window.addEventListener('keydown', (event) => {
 		return;
 	}
 	const target = event.target;
+	const inTextField = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+	if ((event.metaKey || event.ctrlKey) && !event.altKey && !inTextField &&
+		(event.key.toLowerCase() === 'z' || (event.key.toLowerCase() === 'y' && !event.shiftKey))) {
+		event.preventDefault();
+		void stepHistory(event.key.toLowerCase() === 'y' || event.shiftKey ? 'redo' : 'undo');
+		return;
+	}
 	if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return;
 	if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'd') {
 		event.preventDefault();
