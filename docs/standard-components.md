@@ -1,11 +1,11 @@
 # Standard components
 
-Mekurist registers these MDX components in every project. Each one takes a literal `id`, which links it to its entry in the slide's layout file (`slides/<id>.layout.json`). The MDX source holds content and props; the layout file holds `position`, `size`, `rotation`, `zIndex` and `style` overrides written by the editor.
+Mekurist registers these MDX components in every project. Each one takes a literal `id`, which links it to its entry in the slide's layout file (`slides/<id>.layout.json`). The MDX source holds content and props; the layout file holds `position`, `size`, `rotation`, `zIndex` and `style` overrides written by the editor, and `crop` for images.
 
 | Component | Purpose | Props |
 | --- | --- | --- |
 | `Text` | A text block whose children are Markdown and MDX | `as` (HTML element, default `div`) |
-| `Image` | An image from `public/assets/` | `src`, `alt` |
+| `Image` | An image from `public/assets/`, optionally cropped by the layout's `crop` ([Layout file](layout-file.md#crop)) | `src`, `alt` |
 | `Shape` | A rectangle or ellipse | `shape` (`rectangle` or `ellipse`), `fill` |
 | `Math` | A LaTeX formula rendered with KaTeX | `tex`, `displayMode` |
 | `Line` | A straight line | `head` (default `none`) |

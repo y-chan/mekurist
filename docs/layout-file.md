@@ -31,13 +31,54 @@ A slide's geometry and style overrides live in `slides/<id>.layout.json`, next t
 | `size` | `{ "width": number, "height": number }` | Positive width and height in canvas pixels. |
 | `rotation` | number | Clockwise rotation in degrees. |
 | `zIndex` | number | Stacking order. |
+| `crop` | `{ "x": number, "y": number, "width": number, "height": number }` | Visible region of an `Image`, as fractions of the image's natural width and height. See [Crop](#crop). |
 | `style` | object | Camel-cased CSS properties, for example `fontSize` or `borderRadius`. Numbers are pixels except for unitless properties such as `opacity` and `fontWeight`. |
 | `group` | string | Group ID, made of 1–64 letters, digits and hyphens, for example `group-1`. Every object with the same value is a member of that group. |
 | `locked` | `true` | The object cannot be moved, resized or deleted in the editor. `false` is accepted and dropped, so the file only ever contains `true`. |
 
 Coordinates refer to the project canvas; see [Slide size](slide-size.md). Every field is optional. The project store reports an error for a file with another version, a field of the wrong type or a group ID with other characters, and it refuses to save such a layout.
 
-The editor writes objects sorted by ID and each object's fields in the order of the table, with `style` keys sorted, so a change shows up as a small diff.
+The editor writes objects sorted by ID and each object's fields in the order of the table, with `crop` keys in the order `x`, `y`, `width`, `height` and `style` keys sorted, so a change shows up as a small diff.
+
+## Crop
+
+`crop` hides part of a standard `Image` component. It is the rectangle of the image that stays visible, measured in fractions of the image's natural size: `x` and `y` are its top left corner, `width` and `height` its size. The values must satisfy `0 ≤ x`, `0 ≤ y`, `0 < width`, `0 < height`, `x + width ≤ 1` and `y + height ≤ 1`. The editor writes four decimal places.
+
+```json
+"paper": {
+  "position": { "x": 730, "y": 58 },
+  "size": { "width": 477, "height": 632 },
+  "crop": { "x": 0.25, "y": 0.2792, "width": 0.5, "height": 0.4416 }
+}
+```
+
+The region is scaled to fill the object's box (`size`) exactly:
+
+- A crop needs a `size`. Without one, the renderer ignores it and shows the whole image.
+- Resizing the box shows the same region at the new size. When the box and the region have different aspect ratios, for example after a Shift-resize, the region is stretched like an uncropped image would be; `objectFit` does not apply to a cropped image.
+- Fractions do not depend on the slide's pixel size, so changing the slide size scales the box and leaves `crop` unchanged.
+- `{ "x": 0, "y": 0, "width": 1, "height": 1 }` is valid and shows the whole image stretched to the box. The editor removes `crop` instead of writing it.
+
+Fractions were chosen over a zoom factor and a focal point because they name the visible pixels directly, need no natural image size to render, and stay correct when the box or the slide is resized.
+
+### Rendering
+
+Without a crop, `Image` renders an `<img>` as before. With one, it renders a frame element that carries the object ID, the layout geometry and styles, and `view-transition-name`, and clips the `<img>` inside it. The crop is passed as CSS custom properties, so the same markup works in the editor, thumbnails and the static presenter in every browser:
+
+```html
+<span data-object-id="paper" data-mekurist-component="Image"
+  style="display:inline-block;…layout styles…;overflow:hidden;--mekurist-crop-x:0.25;--mekurist-crop-y:0.2792;--mekurist-crop-width:0.5;--mekurist-crop-height:0.4416">
+  <img src="…" alt="…" style="display:block;max-width:none;max-height:none;width:calc(100% / var(--mekurist-crop-width));height:calc(100% / var(--mekurist-crop-height));transform:translate(calc(var(--mekurist-crop-x) * -100%), calc(var(--mekurist-crop-y) * -100%));object-fit:fill">
+</span>
+```
+
+The image is `1 / width` times as wide as the frame and `1 / height` times as tall, and is shifted by `x` and `y` of its own size. `alt`, `src` and the other image attributes stay on the `<img>`; `className` and other attributes move to the frame. Magic Move animates the frame like any other object. A plugin component can receive the crop too: register it with `crop: true` and it gets the layout's region as a `crop` prop (see `packages/sdk/crop.ts`).
+
+### Editing
+
+Double-click a selected image, press Enter, or choose **Crop** in the Inspector or the right-click menu. The frame stays where it is and the whole image appears dimmed around it. Drag the image or press the arrow keys (Shift for 10 px) to move it inside the frame, and use the **Zoom** slider below the slide to scale it from 100 % (the image just covers the frame) to 800 %. The image always covers the frame and is never distorted while cropping. Press Enter, choose **Done**, double-click the image or click outside it to apply; press Esc or choose **Cancel** to leave the layout unchanged. Applying a crop is one undo step and adds a `size` when the object has none.
+
+**Reset crop** removes the `crop` field and grows the box around the whole image, so the image stays where it was on the slide. Locked images cannot be cropped or reset.
 
 ## Groups
 
