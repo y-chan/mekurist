@@ -12,8 +12,17 @@ import {
 	type LineComponentName,
 	type LineHead,
 } from './line.js';
+import {
+	CROP_FRAME_CLIP_STYLE,
+	CROP_FRAME_STYLE,
+	CROPPED_IMAGE_STYLE,
+	cropVariables,
+	isImageCrop,
+	type ImageCrop,
+} from './crop.js';
 
 export * from './line.js';
+export * from './crop.js';
 
 /** A React component exposed to MDX by a Mekurist plugin. */
 export interface ComponentDefinition<Props extends Record<string, unknown> = Record<string, unknown>> {
@@ -22,6 +31,8 @@ export interface ComponentDefinition<Props extends Record<string, unknown> = Rec
 	component: React.ComponentType<Props>;
 	/** The component renders its children as editable content and forwards data attributes. */
 	editableText?: boolean;
+	/** The component takes the layout's `crop` region as a `crop` prop; see crop.ts. */
+	crop?: boolean;
 	defaultSize?: { width: number; height: number };
 	props?: Record<string, unknown>;
 }
@@ -60,15 +71,42 @@ export function Text({ id, as = 'div', children, ...props }: TextProps) {
 
 export interface ImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
 	id?: string;
+	/** Visible region as fractions of the natural size, from the layout file. */
+	crop?: ImageCrop;
 }
 
-/** Standard image component; asset URLs are resolved by the shared renderer. */
-export function Image({ id, ...props }: ImageProps) {
-	return React.createElement('img', {
-		...props,
+/** Props that belong to the `<img>` when a cropped image is wrapped in a frame. */
+const imageOnlyProps = new Set([
+	'src', 'srcSet', 'sizes', 'alt', 'crossOrigin', 'decoding', 'loading', 'referrerPolicy',
+	'useMap', 'isMap', 'fetchPriority', 'width', 'height',
+]);
+
+/**
+ * Standard image component; asset URLs are resolved by the shared renderer.
+ * Without a crop it renders a plain `<img>`. With one, a frame element carries
+ * the object ID, the layout styles and the crop, and clips the `<img>` inside.
+ */
+export function Image({ id, crop, ...props }: ImageProps) {
+	const objectProps = {
 		...(id ? { 'data-object-id': id } : {}),
 		'data-mekurist-component': 'Image',
-	});
+	};
+	if (!isImageCrop(crop)) return React.createElement('img', { ...props, ...objectProps });
+	const frameProps: Record<string, unknown> = {};
+	const imageProps: Record<string, unknown> = {};
+	for (const [name, value] of Object.entries(props)) {
+		(imageOnlyProps.has(name) ? imageProps : frameProps)[name] = value;
+	}
+	return React.createElement('span', {
+		...frameProps,
+		...objectProps,
+		style: {
+			...CROP_FRAME_STYLE,
+			...props.style,
+			...CROP_FRAME_CLIP_STYLE,
+			...cropVariables(crop),
+		} as React.CSSProperties,
+	}, React.createElement('img', { ...imageProps, style: CROPPED_IMAGE_STYLE }));
 }
 
 export interface ShapeProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -200,7 +238,7 @@ export const standardPlugin = definePlugin({
 	version: '0.1.0',
 	components: [
 		defineComponent({ name: 'Text', renderer: 'react', component: Text, editableText: true }),
-		defineComponent({ name: 'Image', renderer: 'react', component: Image, defaultSize: { width: 640, height: 360 } }),
+		defineComponent({ name: 'Image', renderer: 'react', component: Image, crop: true, defaultSize: { width: 640, height: 360 } }),
 		defineComponent({ name: 'Shape', renderer: 'react', component: Shape, defaultSize: { width: 320, height: 180 } }),
 		defineComponent({ name: 'Math', renderer: 'react', component: MathFormula }),
 		defineComponent({ name: 'Line', renderer: 'react', component: Line, defaultSize: { width: 480, height: lineBoxHeight(DEFAULT_LINE_WIDTH) } }),

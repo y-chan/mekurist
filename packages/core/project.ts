@@ -41,6 +41,7 @@ import {
 } from './canvas.js';
 import { dropLoneGroups, isGroupId } from './groups.js';
 import { resolveTheme } from '../renderer/design.js';
+import { isImageCrop, type ImageCrop } from '../sdk/crop.js';
 
 export type Transition = 'none' | 'fade' | 'magic-move' | 'text-only';
 
@@ -90,6 +91,8 @@ export interface LayoutObject {
   size?: { width: number; height: number };
   rotation?: number;
   zIndex?: number;
+  /** Visible region of an image as fractions of its natural size; see packages/sdk/crop.ts. */
+  crop?: ImageCrop;
   style?: Record<string, string | number>;
   /** Group ID shared by every member of a group, such as `group-1`; see groups.ts. */
   group?: string;
@@ -1822,6 +1825,12 @@ function validateLayout(value: unknown, filename = 'layout'): SlideLayout {
       if (!isFiniteNumber(raw.zIndex)) throw new ProjectStoreError(`${filename} object "${id}" has an invalid zIndex.`);
       object.zIndex = raw.zIndex;
     }
+    if (raw.crop !== undefined) {
+      if (!isImageCrop(raw.crop)) {
+        throw new ProjectStoreError(`${filename} object "${id}" has an invalid crop. Use x, y, width and height as fractions of the image, inside 0–1.`);
+      }
+      object.crop = { x: raw.crop.x, y: raw.crop.y, width: raw.crop.width, height: raw.crop.height };
+    }
     if (raw.style !== undefined) {
       if (!isRecord(raw.style)) throw new ProjectStoreError(`${filename} object "${id}" has an invalid style.`);
       const style: Record<string, string | number> = Object.create(null) as Record<string, string | number>;
@@ -2133,6 +2142,7 @@ function serializeLayout(layout: SlideLayout): Buffer {
     if (value.size) object.size = { width: value.size.width, height: value.size.height };
     if (value.rotation !== undefined) object.rotation = value.rotation;
     if (value.zIndex !== undefined) object.zIndex = value.zIndex;
+    if (value.crop) object.crop = { x: value.crop.x, y: value.crop.y, width: value.crop.width, height: value.crop.height };
     if (value.style) {
       object.style = Object.fromEntries(
         Object.entries(value.style).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0),

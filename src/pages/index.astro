@@ -103,6 +103,12 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 							<div class="slide-viewport" id="slide-viewport"></div>
 							<div class="slide-loading" id="slide-loading" role="status" aria-label="Preparing your canvas" hidden><span class="loading-spinner"></span></div>
 						</div>
+						<div class="crop-bar" id="crop-bar" role="toolbar" aria-label="Crop image" hidden>
+							<span class="crop-bar-title">Crop</span>
+							<label class="crop-zoom"><span>Zoom</span><input id="crop-zoom" type="range" min="100" max="800" step="1" value="100" aria-label="Crop zoom" /><output id="crop-zoom-value">100%</output></label>
+							<button class="crop-bar-button" type="button" id="crop-cancel" title="Cancel (Esc)">Cancel</button>
+							<button class="crop-bar-button is-primary" type="button" id="crop-done" title="Done (Enter)">Done</button>
+						</div>
 						<div class="stage-caption"><span class="caption-dot"></span><span id="stage-caption-text">16:9 · 1920 × 1080</span><span class="caption-hint"><span class="kbd">Space</span> + drag to pan</span></div>
 					</div>
 					<div class="bottom-bar">
@@ -191,6 +197,13 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 									<button type="button" class="segment" data-line-head-option="start" aria-pressed="false" aria-label="Arrowhead at the start" title="Arrowhead at the start"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12M5.5 4.5 2 8l3.5 3.5" /></svg></button>
 									<button type="button" class="segment" data-line-head-option="end" aria-pressed="false" aria-label="Arrowhead at the end" title="Arrowhead at the end"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12M10.5 4.5 14 8l-3.5 3.5" /></svg></button>
 									<button type="button" class="segment" data-line-head-option="both" aria-pressed="false" aria-label="Arrowheads at both ends" title="Arrowheads at both ends"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5" /></svg></button>
+								</div>
+							</div>
+							<div class="style-section" id="image-fields" hidden>
+								<div class="property-label"><span>Image</span><output class="unit-label" id="image-crop-state"></output></div>
+								<div class="segmented arrange-row" role="group" aria-label="Crop">
+									<button type="button" class="segment" id="crop-image" title="Crop (double-click or Enter)">Crop</button>
+									<button type="button" class="segment" id="reset-crop" title="Reset crop">Reset crop</button>
 								</div>
 							</div>
 							<div class="style-section" id="text-style-fields">

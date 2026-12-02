@@ -15,6 +15,31 @@ import { insertRichText, mountRichText, readRichText } from './rich-text';
 import { snapBox, type SnapResult } from './snapping';
 import { lineEndpoints, moveLineEndpoint, resizeLineBox, type LineBox, type LineEnd } from './line-geometry';
 import {
+	cropFromView,
+	cropViewFrom,
+	cropZoom,
+	MAX_CROP_ZOOM,
+	panCropView,
+	storedCrop,
+	toFrameAxes,
+	uncroppedBox,
+	zoomCropView,
+	type CropView,
+	type FrameBox,
+	type Size,
+} from './crop-geometry';
+import {
+	CROP_FRAME_CLIP_STYLE,
+	CROP_FRAME_STYLE,
+	CROP_PROPERTIES,
+	CROPPED_IMAGE_STYLE,
+	cropVariables,
+	effectiveCrop,
+	IMAGE_ONLY_ATTRIBUTES,
+	sameCrop,
+	type ImageCrop,
+} from '../../packages/sdk/crop';
+import {
 	DEFAULT_LINE_DASH,
 	DEFAULT_LINE_HEAD,
 	DEFAULT_LINE_WIDTH,
@@ -65,6 +90,20 @@ type DragState = {
 	keepAspect: boolean;
 	/** The line endpoint being dragged and the line's box when the drag started. */
 	line?: { end: LineEnd; box: LineBox; point: { x: number; y: number } };
+};
+/** Crop editing of one image: the frame stays put while the image is panned and zoomed behind it. */
+type CropEditSession = {
+	slideId: string;
+	objectId: string;
+	element: HTMLElement;
+	natural: Size;
+	box: FrameBox;
+	/** The saved crop when editing started. */
+	original?: ImageCrop;
+	initial: CropView;
+	view: CropView;
+	overlay: HTMLElement;
+	pan?: { pointerId: number; x: number; y: number; view: CropView; scale: number };
 };
 type TextEditSession = {
 	slideId: string;
@@ -137,6 +176,7 @@ let renderSpinnerTimer = 0;
 /** Renders faster than this switch without any loading indicator. */
 const renderSpinnerDelay = 250;
 let textEdit: TextEditSession | undefined;
+let cropEdit: CropEditSession | undefined;
 let slideMutation = false;
 let objectListFocusId: string | undefined;
 let pressedObjectButton: HTMLButtonElement | undefined;
@@ -146,6 +186,13 @@ const thumbnailHtml = new Map<string, string>();
 const canvasObjectSelector = '[data-object-id], [data-text-target]';
 const lineSelector = '[data-mekurist-component="Line"][data-object-id], [data-mekurist-component="Arrow"][data-object-id]';
 const isLineElement = (element: Element | null | undefined): element is HTMLElement => Boolean(element?.matches(lineSelector));
+/** Images: a standard Image (a plain `<img>`, or a frame around one when cropped) or any other `<img>`. */
+const imageSelector = '[data-mekurist-component="Image"], img';
+/** Images that can be cropped: standard Image components with an object ID. */
+const croppableSelector = '[data-mekurist-component="Image"][data-object-id]';
+const isImageElement = (element: Element | null | undefined): boolean => Boolean(element?.matches(imageSelector));
+/** The `<img>` of an image object, inside its crop frame if it has one. */
+const innerImage = (element: HTMLElement) => (element instanceof HTMLImageElement ? element : element.querySelector('img'));
 const textObjectSelector = '[data-object-id][data-editable-text], [data-text-target]';
 const canvasObjectId = (element: HTMLElement | null | undefined) => element?.dataset.objectId ?? element?.dataset.textTarget;
 
@@ -559,6 +606,8 @@ async function renderSlide(slideId: string) {
 		if (!canvas) throw new Error('The renderer response did not include a .slide-canvas.');
 		parsed.head.querySelectorAll('style, link[rel="stylesheet"]').forEach(ensureRenderStyle);
 		wrapper.querySelectorAll('style, link[rel="stylesheet"]').forEach(ensureRenderStyle);
+		// A new canvas replaces the image being cropped; its crop is not applied.
+		endCropEdit(false);
 		viewport.replaceChildren(canvas.cloneNode(true));
 		const liveCanvas = viewport.querySelector<HTMLElement>('.slide-canvas')!;
 		liveCanvas.style.width = `${project.width}px`;
@@ -775,7 +824,8 @@ function renderObjectList(canvas?: HTMLElement) {
 		button.className = 'object-list-item';
 		button.dataset.listObjectId = id;
 		button.setAttribute('aria-pressed', 'false');
-		const name = object.getAttribute('alt') || (object.matches('table') ? 'Table' : readableObjectName(object));
+		const alt = isImageElement(object) ? innerImage(object)?.getAttribute('alt') : object.getAttribute('alt');
+		const name = alt || (object.matches('table') ? 'Table' : readableObjectName(object));
 		const label = document.createElement('span');
 		label.className = 'object-list-name';
 		label.textContent = name;
@@ -873,19 +923,65 @@ function captureBaseStyles(canvas: HTMLElement, layout: Layout) {
 		if (spec?.rotation !== undefined) probe.style.removeProperty('transform');
 		if (spec?.zIndex !== undefined) probe.style.removeProperty('z-index');
 		for (const property of Object.keys(spec?.style ?? {})) probe.style.removeProperty(cssName(property));
+		if (isCropFrame(element)) {
+			// The frame's own styles come back from the layout when it is cropped.
+			for (const property of [...CROP_PROPERTIES, 'overflow']) probe.style.removeProperty(property);
+			if (probe.style.display === CROP_FRAME_STYLE.display) probe.style.removeProperty('display');
+		}
 		element.dataset.baseStyle = probe.style.cssText;
 	}
+}
+
+/** True for the frame element that the Image component renders around a cropped image. */
+function isCropFrame(element: HTMLElement) {
+	return element.dataset.mekuristComponent === 'Image' && !(element instanceof HTMLImageElement);
+}
+
+/**
+ * Wrap an Image in its crop frame or unwrap it, so the canvas has the markup
+ * the renderer produces for the layout (see packages/sdk/crop.ts). Returns the
+ * element that now carries the object ID.
+ */
+function syncCropFrame(element: HTMLElement, crop: ImageCrop | undefined): HTMLElement {
+	if (element.dataset.mekuristComponent !== 'Image' || Boolean(crop) === isCropFrame(element)) return element;
+	const focused = document.activeElement === element;
+	let next: HTMLElement;
+	if (crop) {
+		const image = element as HTMLImageElement;
+		const frame = document.createElement('span');
+		for (const { name, value } of [...image.attributes]) {
+			if (name === 'style' || IMAGE_ONLY_ATTRIBUTES.includes(name)) continue;
+			frame.setAttribute(name, value);
+			image.removeAttribute(name);
+		}
+		image.removeAttribute('style');
+		Object.assign(image.style, CROPPED_IMAGE_STYLE);
+		image.replaceWith(frame);
+		frame.append(image);
+		next = frame;
+	} else {
+		const image = element.querySelector('img');
+		if (!image) return element;
+		image.removeAttribute('style');
+		for (const { name, value } of [...element.attributes]) if (name !== 'style') image.setAttribute(name, value);
+		element.replaceWith(image);
+		next = image;
+	}
+	if (focused) next.focus({ preventScroll: true });
+	return next;
 }
 
 function applyLayoutToCanvas() {
 	const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
 	const layout = currentLayout();
 	if (!canvas || !layout) return;
-	for (const element of canvas.querySelectorAll<HTMLElement>('[data-object-id]')) {
-		const id = element.dataset.objectId;
+	for (const rendered of canvas.querySelectorAll<HTMLElement>('[data-object-id]')) {
+		const id = rendered.dataset.objectId;
 		if (!id) continue;
-		if (element.dataset.baseStyle !== undefined) element.style.cssText = element.dataset.baseStyle;
 		const spec = layout.objects[id];
+		const crop = effectiveCrop(spec);
+		const element = syncCropFrame(rendered, crop);
+		if (element.dataset.baseStyle !== undefined) element.style.cssText = element.dataset.baseStyle;
 		element.toggleAttribute('data-editor-locked', Boolean(spec?.locked));
 		if (!spec) continue;
 		if (spec.position) {
@@ -907,6 +1003,14 @@ function applyLayoutToCanvas() {
 				element.style.setProperty(cssName, cssValue);
 			}
 		}
+		if (crop) {
+			// The same order as the Image component: layout styles may change the
+			// frame's display, but it always clips the image.
+			if (!spec.style?.display && !element.style.display) element.style.display = CROP_FRAME_STYLE.display;
+			for (const [property, value] of Object.entries({ ...CROP_FRAME_CLIP_STYLE, ...cropVariables(crop) })) {
+				element.style.setProperty(property, value);
+			}
+		}
 	}
 	updateSelectionOverlay();
 }
@@ -923,6 +1027,11 @@ function attachCanvasInteractions(canvas: HTMLElement) {
 	});
 	canvas.addEventListener('dblclick', (event) => {
 		const target = eventTargetElement(event);
+		if (cropEdit) {
+			// Double-clicking the image again applies the crop.
+			if (target && cropEdit.overlay.contains(target)) endCropEdit(true);
+			return;
+		}
 		if (textEdit || lockedTarget(target)) return;
 		const object = target?.closest<HTMLElement>(canvasObjectSelector);
 		const id = canvasObjectId(object);
@@ -936,14 +1045,27 @@ function attachCanvasInteractions(canvas: HTMLElement) {
 			selectCanvasObject(id);
 			return;
 		}
+		if (object?.matches(croppableSelector) && id === selectedObjectId) {
+			event.preventDefault();
+			void beginCropEdit();
+			return;
+		}
 		if (!object?.matches(textObjectSelector)) return;
 		event.preventDefault();
 		void openTextEditor(object);
 	});
 	canvas.addEventListener('keydown', (event) => {
 		const object = eventTargetElement(event);
-		if (event.key !== 'Enter' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
-			!(object instanceof HTMLElement) || !object.matches(textObjectSelector)) return;
+		if (cropEdit || event.key !== 'Enter' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+			!(object instanceof HTMLElement)) return;
+		if (object.matches(croppableSelector) && canvasObjectId(object) === selectedObjectId) {
+			// Enter on a selected image starts cropping; the same key must not apply it.
+			event.preventDefault();
+			event.stopPropagation();
+			void beginCropEdit();
+			return;
+		}
+		if (!object.matches(textObjectSelector)) return;
 		// A locked object's text can be edited once it is selected from the object list.
 		if (lockedTarget(object) && canvasObjectId(object) !== selectedObjectId) return;
 		event.preventDefault();
@@ -1170,7 +1292,7 @@ function beginPointerAction(event: PointerEvent, mode: DragState['mode'], object
 		canvas,
 		started: false,
 		group,
-		keepAspect: element.matches('img, video'),
+		keepAspect: element.matches(`${imageSelector}, video`),
 	};
 	if (mode === 'endpoint' && lineEnd) {
 		const box = lineBox(element, objectId);
@@ -1445,15 +1567,17 @@ function updateSelectionInspector() {
 	$('#free-layout-fields').hidden = Boolean(selected.dataset.markdownPlacement);
 	$('#position-label').textContent = selected.dataset.markdownPlacement ? 'Offset' : 'Position';
 	const isLine = selected.matches(lineSelector);
-	$('#object-kind').textContent = selected.dataset.textKind === 'tableCell' ? 'CELL' : selected.tagName === 'IMG' ? 'IMAGE' : isText ? 'TEXT'
+	const isImage = isImageElement(selected);
+	$('#object-kind').textContent = selected.dataset.textKind === 'tableCell' ? 'CELL' : isImage ? 'IMAGE' : isText ? 'TEXT'
 		: isLine ? (selected.dataset.mekuristComponent ?? 'Line').toUpperCase() : 'OBJECT';
-	$('#object-symbol').textContent = selected.tagName === 'IMG' ? '▧' : isLine ? '╱' : 'T';
+	$('#object-symbol').textContent = isImage ? '▧' : isLine ? '╱' : 'T';
 	setInputValue('#position-x', spec.position?.x ?? (selected.dataset.markdownPlacement ? 0 : Math.round(box.x)));
 	setInputValue('#position-y', spec.position?.y ?? (selected.dataset.markdownPlacement ? 0 : Math.round(box.y)));
 	setInputValue('#size-width', spec.size?.width ?? Math.round(box.width));
 	setInputValue('#size-height', spec.size?.height ?? Math.round(box.height));
 	setInputValue('#rotation', spec.rotation ?? (parseFloat(selected.style.rotate) || 0));
 	updateStyleInspector();
+	updateImageInspector();
 	updateArrangementInspector(ids);
 	updateSelectionOverlay();
 	syncObjectListSelection();
@@ -1602,7 +1726,7 @@ function updateStyleInspector() {
 	const style = currentLayout()?.objects[id]?.style;
 	const computed = getComputedStyle(element);
 	const isLine = element.matches(lineSelector);
-	const isMedia = isLine || element.matches('img, video, audio, [data-mekurist-component="Shape"]');
+	const isMedia = isLine || element.matches(`${imageSelector}, video, audio, [data-mekurist-component="Shape"]`);
 	textStyleFields.hidden = isMedia;
 	lineStyleFields.hidden = !isLine;
 	// A line has no box to fill, border or shadow; it keeps opacity and stacking order.
@@ -1923,6 +2047,7 @@ function bindStyleControls() {
 	$('#ungroup-objects').addEventListener('click', ungroupSelection);
 	$('#lock-objects').addEventListener('click', () => setSelectionLocked(!selectionCommands(selectionIds()).unlock));
 	bindLineControls();
+	bindCropControls();
 }
 
 function updateTextEditHint(selected = selectedElement()) {
@@ -2131,7 +2256,7 @@ async function saveText() {
 function readableObjectName(element: HTMLElement) {
 	if (isLineElement(element) && !element.getAttribute('aria-label')) return element.dataset.mekuristComponent ?? 'Line';
 	const text = (element.getAttribute('aria-label') || element.textContent || '').replace(/\s+/g, ' ').trim();
-	return text || (element.tagName === 'IMG' ? 'Image' : 'Text object');
+	return text || (isImageElement(element) ? 'Image' : 'Text object');
 }
 
 function setInputValue(selector: string, value: number) {
@@ -2212,6 +2337,237 @@ function updateSelectionOverlay() {
 	overlay.querySelector<HTMLElement>('[data-editor-resize-handle]')!.hidden = !selected.dataset.objectId || Boolean(selected.dataset.markdownPlacement) ||
 		selectionIds().length > 1 || locked || isLineElement(selected);
 	overlay.querySelector<HTMLElement>('[data-editor-move-table]')!.hidden = !selectedMarkdownTable() || Boolean(textEdit) || locked;
+}
+
+const imageFields = $('#image-fields');
+const cropBar = $('#crop-bar');
+const cropZoomInput = $<HTMLInputElement>('#crop-zoom');
+
+/** The selected Image if it can be cropped now: a single, unlocked standard Image. */
+function croppableSelection(): HTMLElement | null {
+	const element = movableElement();
+	const state = currentState();
+	if (!element?.matches(croppableSelector) || !state || state.conflict || textEdit || slideMutation || drag) return null;
+	if (selectionIds().length !== 1 || isLocked(element.dataset.objectId)) return null;
+	return element;
+}
+
+/** The Image section of the Inspector: Crop and Reset crop. */
+function updateImageInspector() {
+	const element = movableElement();
+	const single = Boolean(element?.matches(croppableSelector)) && selectionIds().length === 1;
+	imageFields.hidden = !single;
+	if (!single || !element) return;
+	const crop = effectiveCrop(currentLayout()?.objects[element.dataset.objectId ?? '']);
+	const croppable = Boolean(croppableSelection());
+	$<HTMLButtonElement>('#crop-image').disabled = !croppable || Boolean(cropEdit);
+	$<HTMLButtonElement>('#reset-crop').disabled = !croppable || !crop || Boolean(cropEdit);
+	$('#image-crop-state').textContent = crop ? 'CROPPED' : '';
+}
+
+/** Start crop editing on the selected image. */
+async function beginCropEdit() {
+	const element = croppableSelection();
+	const state = currentState();
+	if (cropEdit || !element || !state || !project) return;
+	const image = innerImage(element);
+	if (!image) return;
+	if (!image.complete || !image.naturalWidth) {
+		try {
+			await image.decode();
+		} catch {
+			showToast('The image could not be loaded.');
+			return;
+		}
+	}
+	if (cropEdit || croppableSelection() !== element || currentState() !== state || !image.naturalWidth) return;
+	const objectId = element.dataset.objectId!;
+	// Earlier changes become their own undo step, so the crop is one step.
+	commitLayoutHistory(state);
+	const box = lineBox(element, objectId);
+	const natural = { width: image.naturalWidth, height: image.naturalHeight };
+	const original = effectiveCrop(state.draft.objects[objectId]);
+	const view = cropViewFrom(original, box, natural);
+	const canvas = element.closest<HTMLElement>('.slide-canvas')!;
+	const overlay = document.createElement('div');
+	overlay.className = 'editor-crop-overlay';
+	overlay.dataset.editorCrop = objectId;
+	const source = image.currentSrc || image.src;
+	const ghost = document.createElement('img');
+	ghost.className = 'editor-crop-ghost';
+	const visible = document.createElement('img');
+	for (const copy of [ghost, visible]) {
+		copy.src = source;
+		copy.alt = '';
+		copy.draggable = false;
+		Object.assign(copy.style, CROPPED_IMAGE_STYLE);
+	}
+	const frame = document.createElement('div');
+	frame.className = 'editor-crop-window';
+	frame.append(visible);
+	const outline = document.createElement('div');
+	outline.className = 'editor-crop-frame';
+	overlay.append(ghost, frame, outline);
+	Object.assign(overlay.style, {
+		left: `${box.x}px`, top: `${box.y}px`, width: `${box.width}px`, height: `${box.height}px`, rotate: `${box.rotation}deg`,
+	});
+	canvas.append(overlay);
+	canvas.classList.add('is-cropping');
+	element.toggleAttribute('data-editor-cropping', true);
+	cropEdit = { slideId: state.slide.id, objectId, element, natural, box, original, initial: view, view, overlay };
+	cropZoomInput.max = String(Math.max(MAX_CROP_ZOOM * 100, Math.ceil(cropZoom(view, box, natural) * 100)));
+	cropBar.hidden = false;
+	window.addEventListener('pointerdown', onCropPointerDown, true);
+	renderCropEdit();
+	updateSelectionInspector();
+}
+
+function renderCropEdit() {
+	if (!cropEdit) return;
+	const { view, box, natural, overlay } = cropEdit;
+	for (const [property, value] of Object.entries(cropVariables(cropFromView(view, box, natural)))) overlay.style.setProperty(property, value);
+	const zoom = Math.round(cropZoom(view, box, natural) * 100);
+	if (document.activeElement !== cropZoomInput) cropZoomInput.value = String(zoom);
+	$('#crop-zoom-value').textContent = `${zoom}%`;
+}
+
+/**
+ * End crop editing. Applying writes the crop as one undo step, unless it did
+ * not change; a crop of the whole image removes the `crop` field.
+ */
+function endCropEdit(apply: boolean) {
+	const session = cropEdit;
+	if (!session) return;
+	cropEdit = undefined;
+	window.removeEventListener('pointerdown', onCropPointerDown, true);
+	window.removeEventListener('pointermove', onCropPointerMove);
+	window.removeEventListener('pointerup', onCropPointerUp);
+	window.removeEventListener('pointercancel', onCropPointerUp);
+	session.overlay.closest('.slide-canvas')?.classList.remove('is-cropping');
+	session.overlay.remove();
+	session.element.removeAttribute('data-editor-cropping');
+	cropBar.hidden = true;
+	const state = slideStates.get(session.slideId);
+	if (apply && state && currentState() === state && session.element.isConnected) {
+		const { view, box, natural, original, initial } = session;
+		const next = storedCrop(view, box, natural);
+		const unchanged = original
+			? sameCrop(next, original)
+			: !next || sameCrop(cropFromView(view, box, natural), cropFromView(initial, box, natural));
+		if (!unchanged) {
+			const spec = objectLayout(session.objectId);
+			if (next) spec.crop = next;
+			else delete spec.crop;
+			// The region fills the object's box, so a crop needs a size.
+			spec.size ??= { width: Math.round(box.width), height: Math.round(box.height) };
+			markLayoutChanged();
+			commitLayoutHistory(state, 'Crop');
+		}
+	}
+	const element = movableById(session.objectId);
+	if (element && selectedMovableId() === session.objectId) element.focus({ preventScroll: true });
+	updateSelectionInspector();
+}
+
+/** Remove the crop and show the whole image where it is, by growing the box around it. */
+function resetCrop() {
+	const element = croppableSelection();
+	const state = currentState();
+	const objectId = element?.dataset.objectId;
+	if (!element || !state || !objectId || cropEdit) return;
+	const spec = state.draft.objects[objectId];
+	if (!spec?.crop) return;
+	commitLayoutHistory(state);
+	const crop = effectiveCrop(spec);
+	if (crop) {
+		const box = uncroppedBox(lineBox(element, objectId), crop);
+		spec.size = { width: box.width, height: box.height };
+		if (spec.position) spec.position = { x: box.x, y: box.y };
+	}
+	delete spec.crop;
+	markLayoutChanged();
+	commitLayoutHistory(state, 'Reset crop');
+}
+
+/** While cropping, a drag on the image pans it; a press anywhere else except the crop bar applies the crop. */
+function onCropPointerDown(event: PointerEvent) {
+	const session = cropEdit;
+	const target = eventTargetElement(event);
+	if (!session || !target || target.closest('#crop-bar')) return;
+	if (!session.overlay.contains(target)) {
+		endCropEdit(true);
+		return;
+	}
+	event.preventDefault();
+	event.stopPropagation();
+	if (!event.isPrimary || event.button !== 0 || !project) return;
+	const canvas = session.overlay.closest<HTMLElement>('.slide-canvas');
+	const scale = (canvas?.getBoundingClientRect().width ?? 0) / project.width || 1;
+	session.pan = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, view: session.view, scale };
+	session.overlay.classList.add('is-panning');
+	window.addEventListener('pointermove', onCropPointerMove);
+	window.addEventListener('pointerup', onCropPointerUp);
+	window.addEventListener('pointercancel', onCropPointerUp);
+}
+
+function onCropPointerMove(event: PointerEvent) {
+	const session = cropEdit;
+	const pan = session?.pan;
+	if (!session || !pan || event.pointerId !== pan.pointerId) return;
+	const { dx, dy } = toFrameAxes((event.clientX - pan.x) / pan.scale, (event.clientY - pan.y) / pan.scale, session.box.rotation);
+	session.view = panCropView(pan.view, dx, dy, session.box, session.natural);
+	renderCropEdit();
+}
+
+function onCropPointerUp(event: PointerEvent) {
+	if (!cropEdit?.pan || event.pointerId !== cropEdit.pan.pointerId) return;
+	cropEdit.pan = undefined;
+	cropEdit.overlay.classList.remove('is-panning');
+	window.removeEventListener('pointermove', onCropPointerMove);
+	window.removeEventListener('pointerup', onCropPointerUp);
+	window.removeEventListener('pointercancel', onCropPointerUp);
+}
+
+/** Keys while cropping: Enter applies, Esc cancels and the arrow keys move the image. */
+function handleCropKey(event: KeyboardEvent) {
+	const session = cropEdit;
+	if (!session || event.isComposing) return;
+	const target = event.target instanceof Element ? event.target : null;
+	if (event.key === 'Escape') {
+		event.preventDefault();
+		endCropEdit(false);
+		return;
+	}
+	if (event.key === 'Enter') {
+		// A focused button in the crop bar handles Enter itself.
+		if (target?.closest('button')) return;
+		event.preventDefault();
+		endCropEdit(true);
+		return;
+	}
+	const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+	const arrow = arrows[event.key];
+	if (arrow && target !== cropZoomInput) {
+		event.preventDefault();
+		const step = event.shiftKey ? 10 : 1;
+		session.view = panCropView(session.view, arrow[0] * step, arrow[1] * step, session.box, session.natural);
+		renderCropEdit();
+		return;
+	}
+	// Other shortcuts wait until the crop is applied or cancelled.
+	if (event.metaKey || event.ctrlKey) event.preventDefault();
+}
+
+function bindCropControls() {
+	$('#crop-image').addEventListener('click', () => void beginCropEdit());
+	$('#reset-crop').addEventListener('click', resetCrop);
+	$('#crop-done').addEventListener('click', () => endCropEdit(true));
+	$('#crop-cancel').addEventListener('click', () => endCropEdit(false));
+	cropZoomInput.addEventListener('input', () => {
+		if (!cropEdit) return;
+		cropEdit.view = zoomCropView(cropEdit.view, cropZoomInput.valueAsNumber / 100, cropEdit.box, cropEdit.natural);
+		renderCropEdit();
+	});
 }
 
 function updateObjectFromInput(event: Event) {
@@ -2595,7 +2951,7 @@ function commitLayoutHistory(state: SlideState, label = 'Change layout') {
 }
 
 async function stepHistory(direction: 'undo' | 'redo') {
-	if (historyBusy || slideMutation || drag || textEdit) return;
+	if (historyBusy || slideMutation || drag || textEdit || cropEdit) return;
 	for (const state of slideStates.values()) commitLayoutHistory(state);
 	const entry = (direction === 'undo' ? undoStack : redoStack).pop();
 	if (!entry) return;
@@ -3357,6 +3713,18 @@ function objectMenuEntries(object: HTMLElement): ContextMenuEntry[] {
 		});
 		entries.push({ type: 'separator' });
 	}
+	if (objectId && object.matches(croppableSelector)) {
+		const disabled = !state || state.conflict || slideMutation || isLocked(objectId);
+		entries.push(
+			{ label: 'Crop', shortcut: 'Enter', disabled, action: () => runOnObject(slideId, objectId, () => void beginCropEdit()) },
+			{
+				label: 'Reset crop',
+				disabled: disabled || !effectiveCrop(state?.draft.objects[objectId]),
+				action: () => runOnObject(slideId, objectId, resetCrop),
+			},
+			{ type: 'separator' },
+		);
+	}
 	const movable = object.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
 	if (movable) {
 		const busy = !state || state.conflict || slideMutation;
@@ -3503,7 +3871,7 @@ stageArea.addEventListener('pointerdown', (event) => {
 			? { x: event.clientX, y: event.clientY } : undefined;
 		return;
 	}
-	if (target?.closest('.tool-strip')) return;
+	if (target?.closest('.tool-strip, .crop-bar')) return;
 	if (!target?.closest(`${canvasObjectSelector}, [data-editor-resize-handle], [data-editor-line-handle], [data-editor-move-table]`) || lockedTarget(target)) {
 		const additive = event.shiftKey || event.metaKey || event.ctrlKey;
 		if (!additive) selectCanvasObject('');
@@ -3678,6 +4046,10 @@ slideTransitionSelect.addEventListener('change', () => void saveSlideTransition(
 });
 
 window.addEventListener('keydown', (event) => {
+	if (cropEdit) {
+		handleCropKey(event);
+		return;
+	}
 	if (textEdit) {
 		if (event.isComposing) return;
 		if (event.target === textEdit.input && event.key === 'Tab' && textEdit.object.dataset.textKind === 'tableCell') {
@@ -3779,7 +4151,7 @@ window.addEventListener('keydown', (event) => {
 			selectObjects(all);
 			return;
 		}
-		if ((key === 'b' || key === 'i' || key === 'u') && selectedMovableId() && !movableElement()?.matches(`img, [data-mekurist-component="Shape"], ${lineSelector}`)) {
+		if ((key === 'b' || key === 'i' || key === 'u') && selectedMovableId() && !movableElement()?.matches(`${imageSelector}, [data-mekurist-component="Shape"], ${lineSelector}`)) {
 			event.preventDefault();
 			if (key === 'b') toggleBold();
 			else if (key === 'i') toggleItalic();

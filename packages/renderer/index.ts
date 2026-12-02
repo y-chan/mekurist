@@ -6,7 +6,7 @@ import * as jsxRuntime from 'react/jsx-runtime';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import { standardPlugin, type ComponentDefinition, type PluginDefinition } from '../sdk/index.js';
+import { effectiveCrop, standardPlugin, type ComponentDefinition, type ImageCrop, type PluginDefinition } from '../sdk/index.js';
 import { markMarkdownTargets } from '../core/markdown-text.js';
 import {
 	fillMasterTemplate,
@@ -25,6 +25,8 @@ export interface RenderObjectLayout {
 	size?: { width: number; height: number };
 	rotation?: number;
 	zIndex?: number;
+	/** Visible region of an image as fractions of its natural size; see packages/sdk/crop.ts. */
+	crop?: ImageCrop;
 	style?: Record<string, string | number>;
 }
 
@@ -110,15 +112,28 @@ function getManagedStyle(id: string | undefined, layout: RenderSlide['layout'], 
 	return style;
 }
 
-function applyManagedProps(
-	props: Record<string, unknown>,
-	layout: RenderSlide['layout'],
-): Record<string, unknown> {
-	const id = typeof props.id === 'string' && props.id.trim()
+function objectIdOf(props: Record<string, unknown>): string | undefined {
+	return typeof props.id === 'string' && props.id.trim()
 		? props.id
 		: typeof props['data-object-id'] === 'string' && props['data-object-id'].trim()
 			? props['data-object-id']
 			: undefined;
+}
+
+/** The layout's crop for a component that supports one; it replaces any `crop` prop in the source. */
+function applyCrop(props: Record<string, unknown>, layout: RenderSlide['layout']): void {
+	const id = objectIdOf(props);
+	const objects = layout?.objects;
+	const crop = id && objects && Object.hasOwn(objects, id) ? effectiveCrop(objects[id]) : undefined;
+	if (crop) props.crop = crop;
+	else delete props.crop;
+}
+
+function applyManagedProps(
+	props: Record<string, unknown>,
+	layout: RenderSlide['layout'],
+): Record<string, unknown> {
+	const id = objectIdOf(props);
 	if (!id) return props;
 	const incomingStyle = typeof props.style === 'object' && props.style !== null
 		? props.style as React.CSSProperties
@@ -211,11 +226,12 @@ export async function renderSlide(
 		const componentNames = new Set(registry.keys());
 		const mdxComponents: Record<string, React.ComponentType<Record<string, unknown>>> = {};
 
-		for (const [name, { component: Component, editableText }] of registry) {
+		for (const [name, { component: Component, editableText, crop }] of registry) {
 			mdxComponents[name] = (props) => {
 				const cleanProps = { ...props };
 				if (typeof cleanProps.src === 'string') cleanProps.src = resolveAssetUrl(cleanProps.src, base, slide.assetRoot);
 				if (editableText) cleanProps['data-editable-text'] = 'true';
+				if (crop) applyCrop(cleanProps, slide.layout);
 				return React.createElement(Component, applyManagedProps(cleanProps, slide.layout));
 			};
 		}
