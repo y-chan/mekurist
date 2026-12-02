@@ -16,6 +16,7 @@ import remarkFrontmatter from 'remark-frontmatter';
 import { readMdxTextContent, replaceMdxText } from './mdx-text.js';
 import { setLiteralAttribute } from './jsx-attributes.js';
 import { anchorMarkdownObjects, locateMarkdownBlock, readMarkdownText, replaceMarkdownText } from './markdown-text.js';
+import { appendMarkdownList, convertMarkdownBlock, type ListConversion } from './markdown-list.js';
 import {
   appendSource,
   assertParsable,
@@ -743,7 +744,8 @@ export async function saveObjectAttribute(
   });
 }
 
-export const NEW_OBJECT_KINDS = ['text', 'rectangle', 'ellipse', 'image', 'line', 'arrow'] as const;
+/** `list` appends a Markdown list block; the others append a standard component. */
+export const NEW_OBJECT_KINDS = ['text', 'rectangle', 'ellipse', 'image', 'line', 'arrow', 'list'] as const;
 export type NewObjectKind = typeof NEW_OBJECT_KINDS[number];
 
 export function isNewObjectKind(value: unknown): value is NewObjectKind {
@@ -778,6 +780,16 @@ export async function insertSlideObject(
     if (!slide || slide.projectSlide.revision !== input.revision) throw new RevisionConflictError();
 
     const original = slide.sourceFile;
+    if (input.kind === 'list') {
+      // A list is Markdown, so a .md slide stays Markdown and the list flows with the other blocks.
+      if (input.snippet !== undefined) throw new ProjectStoreError('Send either a kind or a snippet.');
+      assertEditableMarkdown(original);
+      const added = editSource(() => appendMarkdownList(original.text, input.id, original.format));
+      let updated = added.source;
+      if (snapshot.storageFormat === 'single-mdx') updated = ensureSlideMarker(updated, input.id, manifestSlideSettings(slide.manifestSlide));
+      await commitSlideFiles(snapshot, slide, input.revision, { text: updated, layout: slide.layout });
+      return { project: await readProject(snapshot.root), objectId: added.objectId };
+    }
     const text = original.format === 'md' ? editSource(() => convertMarkdownToMdx(original.text)) : original.text;
     const taken = editSource(() => sourceObjectIds(text, input.id, 'mdx'));
     for (const id of Object.keys(slide.layout.objects)) taken.add(id);
@@ -814,6 +826,36 @@ export async function insertSlideObject(
     }
     await commitSlideFiles(snapshot, slide, input.revision, { text: updated, format: 'mdx', layout });
     return { project: await readProject(snapshot.root), objectId };
+  });
+}
+
+function assertEditableMarkdown(file: FileSource): void {
+  if (file.format === 'mdx' && !file.editableMarkdown) throw new ProjectStoreError('Markdown blocks in this slide are not editable.');
+}
+
+/**
+ * Turn a top-level Markdown paragraph or list into a bulleted list, a numbered
+ * list or paragraphs. Only that block's lines change. When a list becomes
+ * several paragraphs, layout entries of the unanchored blocks after it follow
+ * their blocks to the new IDs.
+ */
+export async function saveMarkdownList(
+  projectRoot: string,
+  input: { id: string; revision: string; objectId: string; to: ListConversion },
+): Promise<{ project: Project; objectId: string }> {
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    const slide = snapshot.slides.get(input.id);
+    if (!slide || slide.projectSlide.revision !== input.revision) throw new RevisionConflictError();
+    const file = slide.sourceFile;
+    assertEditableMarkdown(file);
+    const result = editSource(() => convertMarkdownBlock(file.text, input.id, input.objectId, input.to, file.format));
+    if (result.source === file.text) return { project: snapshot.project, objectId: result.objectId };
+    let updated = result.source;
+    if (snapshot.storageFormat === 'single-mdx') updated = ensureSlideMarker(updated, input.id, manifestSlideSettings(slide.manifestSlide));
+    const objects = Object.fromEntries(Object.entries(slide.layout.objects).map(([id, spec]) => [result.renamed[id] ?? id, spec]));
+    await commitSlideFiles(snapshot, slide, input.revision, { text: updated, layout: { version: 1, objects } });
+    return { project: await readProject(snapshot.root), objectId: result.objectId };
   });
 }
 

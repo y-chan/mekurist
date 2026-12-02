@@ -17,6 +17,17 @@ describe('shared slide renderer', () => {
     expect(html).not.toContain('view-transition-name');
   });
 
+  it('marks a top-level list as one text target and keeps nested lists inside it', async () => {
+    const html = await renderSlide({ width: 1280, height: 720 }, {
+      id: 'lists',
+      format: 'md',
+      source: '- one\n  1. nested\n- two\n\nAfter\n\n> - quoted\n>\n>   more\n',
+    });
+    expect(html).toMatch(/<ul data-text-target="markdown:0" data-text-kind="list" data-object-id="md-block-[a-f0-9]+"[^>]*>\s*<li>one\s*<ol>\s*<li>nested<\/li>/);
+    expect(html).toContain('<p data-text-target="markdown:1" data-text-kind="paragraph"');
+    expect(html).toContain('<p data-text-target="markdown:3" data-text-kind="paragraph">more</p>');
+  });
+
   it('renders the local plugin, evaluated MDX and a base-aware image on a 16:9 canvas', async () => {
     const html = await renderProjectSlide({ width: 1280, height: 720 }, {
       id: 'mdx',
