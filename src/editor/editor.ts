@@ -3343,9 +3343,24 @@ async function moveSlideTo(slideId: string, toIndex: number, record = true): Pro
 	return true;
 }
 
-function moveSlideBy(slideId: string, step: -1 | 1) {
+function moveSlideBy(slideId: string, step: -1 | 1): Promise<boolean> {
 	const index = project?.slides.findIndex((slide) => slide.id === slideId) ?? -1;
-	if (index >= 0) void moveSlideTo(slideId, index + step);
+	return index >= 0 ? moveSlideTo(slideId, index + step) : Promise.resolve(false);
+}
+
+let slideCommandQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Run keyboard slide commands in order. A command that arrives while another
+ * slide change is still saving waits for it instead of being dropped.
+ */
+function queueSlideCommand(command: () => Promise<unknown> | unknown) {
+	slideCommandQueue = slideCommandQueue.then(async () => {
+		for (let waited = 0; (slideMutation || textEdit) && waited < 15_000; waited += 50) {
+			await new Promise((resolve) => window.setTimeout(resolve, 50));
+		}
+		await command();
+	}).catch(() => undefined);
 }
 
 // ---------------------------------------------------------------------------
@@ -4351,8 +4366,8 @@ window.addEventListener('pointerdown', (event) => {
 }, true);
 document.addEventListener('contextmenu', openEditorContextMenu);
 
-undoButton.addEventListener('click', () => void stepHistory('undo'));
-redoButton.addEventListener('click', () => void stepHistory('redo'));
+undoButton.addEventListener('click', () => queueSlideCommand(() => stepHistory('undo')));
+redoButton.addEventListener('click', () => queueSlideCommand(() => stepHistory('redo')));
 for (const button of toolButtons) {
 	button.addEventListener('click', () => {
 		const kind = button.dataset.insert;
@@ -4503,7 +4518,8 @@ window.addEventListener('keydown', (event) => {
 	if ((event.metaKey || event.ctrlKey) && !event.altKey && !inTextField &&
 		(event.key.toLowerCase() === 'z' || (event.key.toLowerCase() === 'y' && !event.shiftKey))) {
 		event.preventDefault();
-		void stepHistory(event.key.toLowerCase() === 'y' || event.shiftKey ? 'redo' : 'undo');
+		const direction = event.key.toLowerCase() === 'y' || event.shiftKey ? 'redo' : 'undo';
+		queueSlideCommand(() => stepHistory(direction));
 		return;
 	}
 	if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return;
@@ -4585,12 +4601,15 @@ window.addEventListener('keydown', (event) => {
 	const focusedSelection = Boolean(focusedCanvasObject && selected && canvasObjectId(focusedCanvasObject) === selectedObjectId);
 	if (inSlideList && !modifier && (event.key === 'Delete' || event.key === 'Backspace') && currentId) {
 		event.preventDefault();
-		void deleteSlideById(currentId);
+		const slideId = currentId;
+		queueSlideCommand(() => deleteSlideById(slideId));
 		return;
 	}
 	if (verticalArrow && inSlideList && event.altKey) {
 		event.preventDefault();
-		if (!drag && !slideMutation && currentId) moveSlideBy(currentId, event.key === 'ArrowUp' ? -1 : 1);
+		const slideId = currentId;
+		const step = event.key === 'ArrowUp' ? -1 : 1;
+		if (!drag && slideId) queueSlideCommand(() => moveSlideBy(slideId, step));
 		return;
 	}
 	if (verticalArrow && inSlideList) {
