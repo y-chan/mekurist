@@ -69,6 +69,24 @@ async function serveStatic<T>(root: string, use: (url: string) => Promise<T>) {
   }
 }
 
+/** The background dev server can accept connections before it serves pages; wait until it does. */
+async function waitForServer(url: string, timeout = 30_000) {
+  const deadline = Date.now() + timeout;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(url);
+      await response.arrayBuffer();
+      if (response.ok) return;
+      lastError = new Error(`${url} returned ${response.status}`);
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`The dev server did not start: ${String(lastError)}`);
+}
+
 interface Workspace {
   root: string;
   editorUrl: string;
@@ -89,6 +107,7 @@ export const test = base.extend<{ workspace: Workspace }>({
       await close(reservation);
       started = true;
       await astro(root, 'dev', '--background', '--port', String(port));
+      await waitForServer(`http://127.0.0.1:${port}${deploymentBase}/`);
       await use({
         root,
         editorUrl: `http://127.0.0.1:${port}${deploymentBase}/`,
