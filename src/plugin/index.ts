@@ -31,16 +31,16 @@ const editorEntry = path.join(appRoot, 'src', 'editor', 'editor.ts');
 const presenterEntry = path.join(appRoot, 'src', 'presenter', 'presenter.ts');
 const configFiles = ['mekurist.config.ts', 'mekurist.config.mts', 'mekurist.config.js', 'mekurist.config.mjs'];
 
-/** Loads the project's renderer plugins from `mekurist.config.*`, if there is one. */
+/** Loads the project's renderer plugins from the default export of `mekurist.config.*`, if there is one. */
 async function loadRendererConfig(root: string): Promise<RendererConfig> {
 	const file = configFiles.map((name) => path.join(root, name)).find((candidate) => existsSync(candidate));
 	if (!file) return {};
-	const { module } = await runnerImport<{ default?: RendererConfig; rendererConfig?: RendererConfig }>(file, {
+	const { module } = await runnerImport<{ default?: RendererConfig }>(file, {
 		root,
 		configFile: false,
 		logLevel: 'error',
 	});
-	return module.default ?? module.rendererConfig ?? {};
+	return module.default ?? {};
 }
 
 function editableComponents(config: RendererConfig) {

@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": ".",
+    "outDir": "lib/types"
+  },
+  "include": ["src/plugin/index.ts", "packages/sdk/index.ts"],
+  "exclude": []
+}

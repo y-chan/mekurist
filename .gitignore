@@ -1,5 +1,6 @@
 # build output
 dist/
+lib/
 # dependencies
 node_modules/
 

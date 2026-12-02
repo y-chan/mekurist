@@ -50,7 +50,8 @@ Undo and redo with ⌘Z and ⇧⌘Z (Ctrl+Z and Ctrl+Y elsewhere) or the toolbar
 | `presentation.json` and `slides/<id>.md` or `.mdx` | Existing split-file project format |
 | `slides/<id>.layout.json` | Optional geometry, crops, styles, groups and locks keyed by object ID, used by either format; see [Layout file](docs/layout-file.md) |
 | `public/assets/` | Assets copied into the static site |
-| `mekurist.config.ts` | Local renderer plugin registrations |
+| `mekurist.config.ts` | Renderer plugins: `export default defineConfig({ plugins: [...] })` with `defineConfig` from `mekurist/sdk` |
+| `vite.config.ts` | Adds the `mekurist()` plugin from `mekurist/vite`; other Vite options such as `base` work as usual |
 
 For a new project, create `presentation.mdx` with frontmatter and one top-level `#` heading per slide. Markdown and MDX content after a heading belongs to that slide until the next top-level `#` heading. Headings inside blockquotes and code blocks do not start slides. Projects with `presentation.json` continue to use their split-file layout.
 

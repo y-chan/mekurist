@@ -54,6 +54,16 @@ export function definePlugin<Plugin extends PluginDefinition>(plugin: Plugin): P
 	return plugin;
 }
 
+/** The project configuration exported by default from `mekurist.config.ts`. */
+export interface MekuristConfig {
+	/** Plugins whose components can be used in MDX slides. */
+	plugins?: PluginDefinition[];
+}
+
+export function defineConfig(config: MekuristConfig): MekuristConfig {
+	return config;
+}
+
 export interface TextProps extends React.HTMLAttributes<HTMLElement> {
 	id?: string;
 	as?: keyof React.JSX.IntrinsicElements;
@@ -116,7 +126,7 @@ export interface ShapeProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 /** Minimal editable shape component for the first renderer milestone. */
-export function Shape({ id, shape = 'rectangle', fill = 'transparent', style, ...props }: ShapeProps) {
+export function Shape({ id, shape = 'rectangle', fill = 'transparent', style, ...props }: ShapeProps): React.ReactElement {
 	return React.createElement('div', {
 		...props,
 		...(id ? { 'data-object-id': id } : {}),

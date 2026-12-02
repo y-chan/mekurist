@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderSlide } from '../packages/renderer/index';
 import { anchorMarkdownObjects } from '../packages/core/markdown-text';
-import { rendererConfig } from '../mekurist.config';
+import rendererConfig from '../mekurist.config';
 
 describe('shared slide renderer', () => {
   it('keeps Markdown blocks in flow by default and gives them placement handles', async () => {
