@@ -6,6 +6,7 @@ import type {
 	CanvasSnapshot, LayoutObject, MasterElement, MasterSettings, Project, Slide, SlideLayout as Layout, SlideSettings, ThemeSettings, Transition,
 } from '../../packages/core/project';
 import { aspectRatioLabel, canvasPresets, isCanvasDimension, type CanvasPolicy } from '../../packages/core/canvas';
+import { dropLoneGroups, groupMemberIds, nextGroupId } from '../../packages/core/groups';
 import { resolveTheme, slideLayouts, themePresets } from '../../packages/renderer/design';
 import type { InlineTextRun } from '../../packages/core/text-format';
 import { attachCanvasPan } from './canvas-pan';
@@ -100,6 +101,11 @@ let currentId = '';
 let selectedObjectId = '';
 /** Movable objects selected together with the primary selection. */
 let extraSelection: string[] = [];
+/**
+ * The group whose members are selected one at a time, after a double-click or
+ * ⌥-click on a member. Clicking a member of any other group selects that group.
+ */
+let enteredGroup: string | undefined;
 let zoom = 0;
 let fitScale = 0.5;
 let webkitGestureStartScale: number | undefined;
@@ -752,10 +758,14 @@ function renderObjectList(canvas?: HTMLElement) {
 		button.dataset.listObjectId = id;
 		button.setAttribute('aria-pressed', 'false');
 		const name = object.getAttribute('alt') || (object.matches('table') ? 'Table' : readableObjectName(object));
-		button.textContent = name;
+		const label = document.createElement('span');
+		label.className = 'object-list-name';
+		label.textContent = name;
+		button.append(label);
 		button.title = name;
 		objectButtons.set(id, button);
 	}
+	syncObjectListFlags();
 	objectList.replaceChildren(...objectButtons.values());
 	objectList.setAttribute('aria-busy', 'false');
 	if (objectListEmpty) objectListEmpty.hidden = objectButtons.size > 0;
@@ -764,6 +774,28 @@ function renderObjectList(canvas?: HTMLElement) {
 		focusTarget?.focus({ preventScroll: true });
 	}
 	objectListFocusId = undefined;
+}
+
+/** Show a lock icon on list items of locked objects. */
+function syncObjectListFlags() {
+	const movables = new Map<string, string | undefined>();
+	for (const element of viewport.querySelectorAll<HTMLElement>(`.slide-canvas :is(${canvasObjectSelector})`)) {
+		const id = canvasObjectId(element);
+		if (id) movables.set(id, element.closest<HTMLElement>('[data-object-id]')?.dataset.objectId);
+	}
+	for (const [id, button] of objectButtons) {
+		const locked = isLocked(movables.get(id));
+		let icon = button.querySelector<HTMLElement>('.object-list-lock');
+		if (locked && !icon) {
+			icon = document.createElement('span');
+			icon.className = 'object-list-lock';
+			icon.setAttribute('role', 'img');
+			icon.setAttribute('aria-label', 'Locked');
+			icon.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" /></svg>';
+			button.append(icon);
+		} else if (!locked) icon?.remove();
+		button.classList.toggle('is-locked', locked);
+	}
 }
 
 function syncObjectListSelection() {
@@ -824,6 +856,7 @@ function applyLayoutToCanvas() {
 		if (!id) continue;
 		if (element.dataset.baseStyle !== undefined) element.style.cssText = element.dataset.baseStyle;
 		const spec = layout.objects[id];
+		element.toggleAttribute('data-editor-locked', Boolean(spec?.locked));
 		if (!spec) continue;
 		if (spec.position) {
 			element.style.position = element.dataset.markdownPlacement ? 'relative' : 'absolute';
@@ -851,14 +884,28 @@ function applyLayoutToCanvas() {
 function attachCanvasInteractions(canvas: HTMLElement) {
 	canvas.addEventListener('pointerdown', onCanvasPointerDown);
 	canvas.addEventListener('focusin', (event) => {
-		const text = eventTargetElement(event)?.closest<HTMLElement>(textObjectSelector);
+		const target = eventTargetElement(event);
+		const text = target?.closest<HTMLElement>(textObjectSelector);
 		const id = canvasObjectId(text);
-		if (textEdit || !id || selectedObjectId === id) return;
+		if (textEdit || !id || selectedObjectId === id || lockedTarget(target)) return;
 		selectedObjectId = id;
 		updateSelectionInspector();
 	});
 	canvas.addEventListener('dblclick', (event) => {
-		const object = eventTargetElement(event)?.closest<HTMLElement>(canvasObjectSelector);
+		const target = eventTargetElement(event);
+		if (textEdit || lockedTarget(target)) return;
+		const object = target?.closest<HTMLElement>(canvasObjectSelector);
+		const id = canvasObjectId(object);
+		const movable = object?.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
+		const group = movable ? objectGroup(movable) : undefined;
+		if (id && group && group !== enteredGroup) {
+			// The first double-click enters the group and selects the member; a
+			// second one edits its text.
+			event.preventDefault();
+			enteredGroup = group;
+			selectCanvasObject(id);
+			return;
+		}
 		if (!object?.matches(textObjectSelector)) return;
 		event.preventDefault();
 		void openTextEditor(object);
@@ -867,6 +914,8 @@ function attachCanvasInteractions(canvas: HTMLElement) {
 		const object = eventTargetElement(event);
 		if (event.key !== 'Enter' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
 			!(object instanceof HTMLElement) || !object.matches(textObjectSelector)) return;
+		// A locked object's text can be edited once it is selected from the object list.
+		if (lockedTarget(object) && canvasObjectId(object) !== selectedObjectId) return;
 		event.preventDefault();
 		void openTextEditor(object);
 	});
@@ -877,7 +926,7 @@ function attachCanvasInteractions(canvas: HTMLElement) {
 	});
 	canvas.addEventListener('pointermove', (event) => {
 		const target = eventTargetElement(event);
-		if (target?.closest(canvasObjectSelector)) canvas.classList.add('is-object-hovered');
+		if (target?.closest(canvasObjectSelector) && !lockedTarget(target)) canvas.classList.add('is-object-hovered');
 		else canvas.classList.remove('is-object-hovered');
 	});
 }
@@ -886,9 +935,46 @@ function eventTargetElement(event: Event | null): Element | null {
 	return event?.target instanceof Element ? event.target : null;
 }
 
+function canvasElementById(id: string) {
+	return [...viewport.querySelectorAll<HTMLElement>(`.slide-canvas :is(${canvasObjectSelector})`)].find((element) => canvasObjectId(element) === id) ?? null;
+}
+
 function movableById(id: string) {
 	const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
 	return canvas ? [...canvas.querySelectorAll<HTMLElement>('[data-object-id]')].find((element) => element.dataset.objectId === id) ?? null : null;
+}
+
+function isLocked(id: string | undefined): boolean {
+	return Boolean(id && currentLayout()?.objects[id]?.locked);
+}
+
+/** True when the target belongs to a locked object. Clicks and drags on the canvas pass through it. */
+function lockedTarget(target: Element | null | undefined): boolean {
+	return isLocked(target?.closest<HTMLElement>('[data-object-id]')?.dataset.objectId);
+}
+
+/** Members of a group that are on the canvas, sorted by ID. */
+function groupMembers(group: string): string[] {
+	const layout = currentLayout();
+	return layout ? groupMemberIds(layout.objects, group).filter((id) => movableById(id)) : [];
+}
+
+/** The object's group, if at least two of its members are on the canvas. */
+function objectGroup(id: string): string | undefined {
+	const group = currentLayout()?.objects[id]?.group;
+	return group && groupMembers(group).length > 1 ? group : undefined;
+}
+
+/** The IDs with the other members of their groups, except members of the entered group. */
+function withGroups(ids: string[]): string[] {
+	const result: string[] = [];
+	for (const id of ids) {
+		const group = objectGroup(id);
+		for (const member of group && group !== enteredGroup ? [id, ...groupMembers(group)] : [id]) {
+			if (!result.includes(member)) result.push(member);
+		}
+	}
+	return result;
 }
 
 /** IDs of every selected movable object, primary selection first. */
@@ -904,15 +990,17 @@ function selectionIds(): string[] {
 function toggleSelection(id: string) {
 	const element = movableById(id);
 	if (!element) return;
+	// A group is added or removed as a whole.
+	const unit = withGroups([id]);
 	const ids = selectionIds();
 	if (ids.includes(id)) {
-		const remaining = ids.filter((candidate) => candidate !== id);
+		const remaining = ids.filter((candidate) => !unit.includes(candidate));
 		extraSelection = remaining.slice(1);
 		selectCanvasObject(remaining[0] ?? '', true);
 	} else if (!ids.length) {
-		selectCanvasObject(id);
+		selectObjects(unit);
 	} else {
-		extraSelection = [...ids];
+		extraSelection = [...ids, ...unit.filter((member) => member !== id)];
 		selectCanvasObject(id, true);
 	}
 }
@@ -926,6 +1014,9 @@ function selectCanvasObject(id: string, keepGroup = false) {
 	if (!keepGroup) extraSelection = [];
 	extraSelection = extraSelection.filter((candidate) => candidate !== id);
 	selectedObjectId = id;
+	// Selecting anything outside the entered group leaves it.
+	const primary = selectedMovableId();
+	if (enteredGroup && (!primary || currentLayout()?.objects[primary]?.group !== enteredGroup)) enteredGroup = undefined;
 	const object = selectedElement();
 	if (object) {
 		if (!object.hasAttribute('tabindex')) object.tabIndex = -1;
@@ -964,10 +1055,12 @@ function onCanvasPointerDown(event: PointerEvent) {
 		return;
 	}
 	if (target.closest('[data-editor-resize-handle]')) {
-		if (!selectedObjectId) return;
+		if (!selectedObjectId || isLocked(selectedMovableId())) return;
 		beginPointerAction(event, 'resize', selectedObjectId);
 		return;
 	}
+	// Locked objects ignore clicks; the stage starts a marquee instead.
+	if (lockedTarget(target)) return;
 	const object = target.closest<HTMLElement>(canvasObjectSelector);
 	const id = canvasObjectId(object);
 	if (!id) return;
@@ -978,10 +1071,25 @@ function onCanvasPointerDown(event: PointerEvent) {
 		if (selectionIds().includes(movable)) beginPointerAction(event, 'move', movable);
 		return;
 	}
+	const group = movable ? objectGroup(movable) : undefined;
+	if (event.altKey && group) {
+		// ⌥-click selects one member of a group, like a double-click.
+		enteredGroup = group;
+		selectCanvasObject(id);
+		if (object?.dataset.objectId) beginPointerAction(event, 'move', id);
+		else event.preventDefault();
+		return;
+	}
 	if (movable && selectionIds().length > 1 && selectionIds().includes(movable)) {
 		// Dragging one object of a multiple selection moves them all.
 		extraSelection = selectionIds();
 		selectCanvasObject(movable, true);
+		beginPointerAction(event, 'move', movable);
+		return;
+	}
+	if (movable && group && group !== enteredGroup) {
+		// Clicking a member selects the whole group.
+		selectObjects(withGroups([movable]));
 		beginPointerAction(event, 'move', movable);
 		return;
 	}
@@ -994,13 +1102,13 @@ function beginPointerAction(event: PointerEvent, mode: DragState['mode'], object
 	const state = currentState();
 	const element = selectedElement();
 	const canvas = element?.closest<HTMLElement>('.slide-canvas');
-	if (!state || !element || !canvas) return;
+	if (!state || !element || !canvas || isLocked(objectId)) return;
 	event.preventDefault();
 	window.clearTimeout(state.saveTimer);
 	const canvasBox = measureElement(element);
 	const position = currentLayout()?.objects[objectId]?.position;
 	const box = { ...canvasBox, ...(position ?? (element.dataset.markdownPlacement ? { x: 0, y: 0 } : {})) };
-	const groupElements = mode === 'move' ? selectionIds().filter((id) => id !== objectId).map(movableById)
+	const groupElements = mode === 'move' ? selectionIds().filter((id) => id !== objectId && !isLocked(id)).map(movableById)
 		.filter((peer): peer is HTMLElement => Boolean(peer)) : [];
 	const moving = [element, ...groupElements];
 	const targets = mode === 'move' ? [...canvas.querySelectorAll<HTMLElement>('[data-object-id]')]
@@ -1254,6 +1362,7 @@ async function saveSlideTransition(transition: Transition) {
 }
 
 function updateSelectionInspector() {
+	syncObjectListFlags();
 	const selected = selectedElement();
 	const hasSelection = Boolean(selected && selectedObjectId);
 	updateTextEditHint(selected);
@@ -1265,6 +1374,7 @@ function updateSelectionInspector() {
 	if (!hasSelection) updateDesignInspector();
 	if (!selected || !hasSelection) {
 		selectedObjectId = '';
+		enteredGroup = undefined;
 		viewport.querySelector('.editor-selection-overlay')?.remove();
 		syncObjectListSelection();
 		return;
@@ -1295,8 +1405,30 @@ function updateSelectionInspector() {
 	setInputValue('#size-height', spec.size?.height ?? Math.round(box.height));
 	setInputValue('#rotation', spec.rotation ?? (parseFloat(selected.style.rotate) || 0));
 	updateStyleInspector();
+	updateArrangementInspector(ids);
 	updateSelectionOverlay();
 	syncObjectListSelection();
+}
+
+/** The Group, Ungroup and Lock buttons, and the geometry fields of locked objects. */
+function updateArrangementInspector(ids: string[]) {
+	const commands = selectionCommands(ids);
+	const busy = Boolean(textEdit || currentState()?.conflict);
+	$('#group-fields').hidden = !ids.length;
+	$<HTMLButtonElement>('#group-objects').disabled = busy || !commands.group;
+	$<HTMLButtonElement>('#ungroup-objects').disabled = busy || !commands.ungroup;
+	const lockButton = $<HTMLButtonElement>('#lock-objects');
+	lockButton.disabled = busy || !ids.length;
+	lockButton.textContent = commands.unlock ? 'Unlock' : 'Lock';
+	lockButton.title = commands.unlock ? `Unlock (${shortcutModifier}⇧L)` : `Lock (${shortcutModifier}L)`;
+	setPressed(lockButton, commands.unlock);
+	const groups = [...new Set(ids.map((id) => objectGroup(id)).filter(Boolean))];
+	$('#group-state').textContent = [groups.join(', '), commands.unlock ? 'LOCKED' : ''].filter(Boolean).join(' · ');
+	const locked = isLocked(selectedMovableId());
+	for (const id of ['position-x', 'position-y', 'size-width', 'size-height', 'rotation']) {
+		$<HTMLInputElement>(`#${id}`).disabled = Boolean(textEdit) || locked;
+	}
+	if (ids.length > 1 && !commands.group) $('#object-kind').textContent = 'GROUP';
 }
 
 const textStyleFields = $('#text-style-fields');
@@ -1367,7 +1499,7 @@ function offsetObject(id: string, element: HTMLElement, dx: number, dy: number) 
 /** Align the selection to its bounds, or a single object to the slide. */
 function alignSelection(edge: AlignEdge) {
 	if (!project || textEdit) return;
-	const members = selectionIds().map((id) => ({ id, element: movableById(id) }))
+	const members = selectionIds().filter((id) => !isLocked(id)).map((id) => ({ id, element: movableById(id) }))
 		.filter((member): member is { id: string; element: HTMLElement } => Boolean(member.element))
 		.map((member) => ({ ...member, box: measureElement(member.element) }));
 	if (!members.length) return;
@@ -1392,7 +1524,7 @@ function alignSelection(edge: AlignEdge) {
 /** Give three or more objects equal gaps between their first and last. */
 function distributeSelection(axis: 'horizontal' | 'vertical') {
 	const horizontal = axis === 'horizontal';
-	const members = selectionIds().map((id) => ({ id, element: movableById(id) }))
+	const members = selectionIds().filter((id) => !isLocked(id)).map((id) => ({ id, element: movableById(id) }))
 		.filter((member): member is { id: string; element: HTMLElement } => Boolean(member.element))
 		.map((member) => ({ ...member, box: measureElement(member.element) }))
 		.sort((left, right) => horizontal ? left.box.x - right.box.x : left.box.y - right.box.y);
@@ -1530,6 +1662,72 @@ function arrangeSelected(order: 'front' | 'forward' | 'backward' | 'back') {
 	markLayoutChanged();
 }
 
+/** Which group and lock commands apply to these objects. */
+function selectionCommands(ids: string[]) {
+	const objects = currentLayout()?.objects ?? {};
+	const groups = new Set(ids.map((id) => objectGroup(id)));
+	// Group needs two objects that are not already exactly one group.
+	const oneGroup = groups.size === 1 && !groups.has(undefined) && groupMembers([...groups][0]!).every((id) => ids.includes(id));
+	return {
+		group: ids.length > 1 && !oneGroup,
+		ungroup: ids.some((id) => objects[id]?.group),
+		unlock: ids.length > 0 && ids.every((id) => objects[id]?.locked),
+	};
+}
+
+/** Run a layout change on the selection as its own undo step. */
+function changeSelectionLayout(label: string, change: (ids: string[], layout: Layout) => boolean) {
+	const state = currentState();
+	const ids = selectionIds();
+	if (!state || !ids.length || textEdit || state.conflict) return;
+	commitLayoutHistory(state);
+	const existing = new Set(Object.keys(state.draft.objects).filter((id) => Object.keys(state.draft.objects[id]).length));
+	if (!change(ids, state.draft)) return;
+	// Drop entries this change emptied or created without fields.
+	for (const [id, spec] of Object.entries(state.draft.objects)) {
+		if (!Object.keys(spec).length && (existing.has(id) || ids.includes(id))) delete state.draft.objects[id];
+	}
+	markLayoutChanged();
+	commitLayoutHistory(state, label);
+}
+
+/** Put the selected objects in a new group. Objects that were in other groups leave them. */
+function groupSelection() {
+	if (!selectionCommands(selectionIds()).group) return;
+	changeSelectionLayout('Group', (ids, layout) => {
+		const group = nextGroupId(layout.objects);
+		for (const id of ids) (layout.objects[id] ??= {}).group = group;
+		layout.objects = dropLoneGroups(layout.objects);
+		enteredGroup = undefined;
+		showToast(`Grouped ${ids.length} objects`);
+		return true;
+	});
+}
+
+/** Dissolve every group that has a selected member. The members stay selected. */
+function ungroupSelection() {
+	changeSelectionLayout('Ungroup', (ids, layout) => {
+		const groups = new Set(ids.map((id) => layout.objects[id]?.group).filter(Boolean));
+		if (!groups.size) return false;
+		for (const spec of Object.values(layout.objects)) if (spec.group && groups.has(spec.group)) delete spec.group;
+		enteredGroup = undefined;
+		return true;
+	});
+}
+
+/** Lock or unlock every selected object. */
+function setSelectionLocked(locked: boolean) {
+	changeSelectionLayout(locked ? 'Lock' : 'Unlock', (ids, layout) => {
+		const changing = ids.filter((id) => Boolean(layout.objects[id]?.locked) !== locked);
+		for (const id of changing) {
+			const spec = layout.objects[id] ??= {};
+			if (locked) spec.locked = true;
+			else delete spec.locked;
+		}
+		return changing.length > 0;
+	});
+}
+
 function bindStyleControls() {
 	fontFamilySelect.addEventListener('change', () => setObjectStyle({ fontFamily: fontFamilySelect.value || undefined }));
 	fontWeightSelect.addEventListener('change', () => setObjectStyle({ fontWeight: fontWeightSelect.value ? Number(fontWeightSelect.value) : undefined }));
@@ -1575,6 +1773,9 @@ function bindStyleControls() {
 	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-distribute]')) {
 		button.addEventListener('click', () => distributeSelection(button.dataset.distribute as 'horizontal'));
 	}
+	$('#group-objects').addEventListener('click', groupSelection);
+	$('#ungroup-objects').addEventListener('click', ungroupSelection);
+	$('#lock-objects').addEventListener('click', () => setSelectionLocked(!selectionCommands(selectionIds()).unlock));
 }
 
 function updateTextEditHint(selected = selectedElement()) {
@@ -1792,17 +1993,38 @@ function setInputValue(selector: string, value: number) {
 
 function updateSelectionOverlay() {
 	const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
-	canvas?.querySelectorAll('.editor-group-outline').forEach((outline) => outline.remove());
+	canvas?.querySelectorAll('.editor-group-outline, .editor-group-bounds').forEach((outline) => outline.remove());
 	if (canvas) {
-		for (const id of selectionIds().slice(1)) {
+		const place = (outline: HTMLElement, box: Box) => {
+			Object.assign(outline.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.width}px`, height: `${box.height}px` });
+			canvas.append(outline);
+		};
+		const ids = selectionIds();
+		for (const id of ids.slice(1)) {
 			const element = movableById(id);
 			if (!element) continue;
-			const box = measureElement(element);
 			const outline = document.createElement('div');
 			outline.className = 'editor-group-outline';
 			outline.dataset.outlineFor = id;
-			Object.assign(outline.style, { left: `${box.x}px`, top: `${box.y}px`, width: `${box.width}px`, height: `${box.height}px` });
-			canvas.append(outline);
+			outline.classList.toggle('is-locked', isLocked(id));
+			place(outline, measureElement(element));
+		}
+		// A frame around every group that has a selected member.
+		for (const group of new Set(ids.map((id) => objectGroup(id)).filter((value): value is string => Boolean(value)))) {
+			const boxes = groupMembers(group).map((id) => measureElement(movableById(id)!));
+			const left = Math.min(...boxes.map((box) => box.x));
+			const top = Math.min(...boxes.map((box) => box.y));
+			const bounds = document.createElement('div');
+			bounds.className = 'editor-group-bounds';
+			bounds.dataset.group = group;
+			bounds.classList.toggle('is-entered', group === enteredGroup);
+			bounds.setAttribute('aria-hidden', 'true');
+			place(bounds, {
+				x: left,
+				y: top,
+				width: Math.max(...boxes.map((box) => box.x + box.width)) - left,
+				height: Math.max(...boxes.map((box) => box.y + box.height)) - top,
+			});
 		}
 	}
 	const selected = selectedElement();
@@ -1814,7 +2036,7 @@ function updateSelectionOverlay() {
 	if (!overlay) {
 		overlay = document.createElement('div');
 		overlay.className = 'editor-selection-overlay';
-		overlay.innerHTML = '<span class="selection-tag"></span><button class="editor-resize-handle" type="button" data-editor-resize-handle aria-label="Resize selected object" title="Resize selected object"></button><button class="editor-table-move-handle" type="button" data-editor-move-table aria-label="Move table" title="Move table">✥</button>';
+		overlay.innerHTML = '<span class="selection-tag"></span><span class="selection-lock" role="img" aria-label="Locked" title="Locked"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" /></svg></span><button class="editor-resize-handle" type="button" data-editor-resize-handle aria-label="Resize selected object" title="Resize selected object"></button><button class="editor-table-move-handle" type="button" data-editor-move-table aria-label="Move table" title="Move table">✥</button>';
 		canvas.append(overlay);
 	}
 	const box = measureElement(selected);
@@ -1823,14 +2045,17 @@ function updateSelectionOverlay() {
 	overlay.style.width = `${box.width}px`;
 	overlay.style.height = `${box.height}px`;
 	overlay.querySelector('.selection-tag')!.textContent = selected.dataset.textKind === 'tableCell' ? 'Cell' : selected.matches('table') ? 'Table' : selected.dataset.textTarget ? 'Text' : selectedObjectId;
-	overlay.querySelector<HTMLElement>('[data-editor-resize-handle]')!.hidden = !selected.dataset.objectId || Boolean(selected.dataset.markdownPlacement) || selectionIds().length > 1;
-	overlay.querySelector<HTMLElement>('[data-editor-move-table]')!.hidden = !selectedMarkdownTable() || Boolean(textEdit);
+	const locked = isLocked(selectedMovableId());
+	overlay.classList.toggle('is-locked', locked);
+	overlay.querySelector<HTMLElement>('.selection-lock')!.hidden = !locked;
+	overlay.querySelector<HTMLElement>('[data-editor-resize-handle]')!.hidden = !selected.dataset.objectId || Boolean(selected.dataset.markdownPlacement) || selectionIds().length > 1 || locked;
+	overlay.querySelector<HTMLElement>('[data-editor-move-table]')!.hidden = !selectedMarkdownTable() || Boolean(textEdit) || locked;
 }
 
 function updateObjectFromInput(event: Event) {
 	if (textEdit) return;
 	const target = event.target as HTMLInputElement;
-	if (!selectedObjectId || target.value === '' || !Number.isFinite(Number(target.value))) return;
+	if (!selectedObjectId || target.value === '' || !Number.isFinite(Number(target.value)) || isLocked(selectedMovableId())) return;
 	const value = Number(target.value);
 	const spec = objectLayout();
 	const selected = selectedElement()!;
@@ -2060,8 +2285,13 @@ function selectedMovableId(): string | undefined {
 }
 
 async function deleteSelectedObject() {
-	const objectIds = selectionIds();
-	if (!objectIds.length || textEdit) return;
+	if (textEdit) return;
+	// Locked objects stay; the rest of the selection is deleted.
+	const objectIds = selectionIds().filter((id) => !isLocked(id));
+	if (!objectIds.length) {
+		if (selectionIds().length) showToast('Unlock the object to delete it.');
+		return;
+	}
 	const result = await mutateSlideSource('Could not delete the object.', (state) =>
 		jsonRequest('api/objects', 'DELETE', { id: state.slide.id, revision: state.revision, objectIds }), 'Delete');
 	if (!result) return;
@@ -2101,6 +2331,10 @@ async function pasteObject() {
 }
 
 async function cutSelectedObject() {
+	if (isLocked(selectedMovableId())) {
+		showToast('Unlock the object to cut it.');
+		return;
+	}
 	if (await copySelectedObject()) await deleteSelectedObject();
 }
 
@@ -2882,7 +3116,8 @@ function runOnObject(slideId: string, objectId: string, action: (object: HTMLEle
 	whenTextIdle(() => {
 		// Duplicated slides share object IDs, so the slide must still match.
 		if (currentId !== slideId) return;
-		selectCanvasObject(objectId);
+		const movable = canvasElementById(objectId)?.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
+		selectCanvasObject(objectId, Boolean(movable && selectionIds().includes(movable)));
 		const object = selectedElement();
 		if (object) action(object);
 	});
@@ -2953,12 +3188,20 @@ function objectMenuEntries(object: HTMLElement): ContextMenuEntry[] {
 	if (movable) {
 		const busy = !state || state.conflict || slideMutation;
 		const select = (action: () => void) => () => runOnObject(slideId, objectId ?? movable, () => action());
+		const ids = selectionIds().includes(movable) ? selectionIds() : [movable];
+		const commands = selectionCommands(ids);
 		entries.push(
-			{ label: 'Cut', shortcut: `${shortcutModifier}X`, disabled: busy, action: select(() => void cutSelectedObject()) },
+			{ label: 'Cut', shortcut: `${shortcutModifier}X`, disabled: busy || isLocked(movable), action: select(() => void cutSelectedObject()) },
 			{ label: 'Copy', shortcut: `${shortcutModifier}C`, disabled: !state, action: select(() => void copySelectedObject()) },
 			{ label: 'Paste', shortcut: `${shortcutModifier}V`, disabled: busy || !objectClipboard, action: () => runOnSlide(slideId, () => void pasteObject()) },
 			{ label: 'Duplicate', disabled: busy, action: select(() => void duplicateSelectedObject()) },
-			{ label: 'Delete', shortcut: '⌫', disabled: busy, action: select(() => void deleteSelectedObject()) },
+			{ label: 'Delete', shortcut: '⌫', disabled: busy || ids.every(isLocked), action: select(() => void deleteSelectedObject()) },
+			{ type: 'separator' },
+			{ label: 'Group', shortcut: `${shortcutModifier}G`, disabled: busy || !commands.group, action: select(groupSelection) },
+			{ label: 'Ungroup', shortcut: `${shortcutModifier}⇧G`, disabled: busy || !commands.ungroup, action: select(ungroupSelection) },
+			commands.unlock
+				? { label: 'Unlock', shortcut: `${shortcutModifier}⇧L`, disabled: busy, action: select(() => setSelectionLocked(false)) }
+				: { label: 'Lock', shortcut: `${shortcutModifier}L`, disabled: busy, action: select(() => setSelectionLocked(true)) },
 			{ type: 'separator' },
 		);
 	}
@@ -3038,7 +3281,12 @@ function openEditorContextMenu(event: MouseEvent) {
 	const listItem = target.closest<HTMLElement>('#object-list .object-list-item');
 	const listObjectId = listItem?.dataset.listObjectId;
 	if (listObjectId) {
-		select(() => selectCanvasObject(listObjectId));
+		select(() => {
+			const movable = canvasElementById(listObjectId)?.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
+			if (movable && selectionIds().includes(movable) && selectionIds().length > 1) return;
+			enteredGroup = movable ? objectGroup(movable) : undefined;
+			selectCanvasObject(listObjectId);
+		});
 		const object = [...viewport.querySelectorAll<HTMLElement>(canvasObjectSelector)].find((element) => canvasObjectId(element) === listObjectId);
 		open('Object actions', object ? objectMenuEntries(object) : slideMenuEntries(currentId));
 		return;
@@ -3051,7 +3299,16 @@ function openEditorContextMenu(event: MouseEvent) {
 			: viewport.contains(target) ? target.closest<HTMLElement>(canvasObjectSelector) : null;
 		const objectId = canvasObjectId(object);
 		if (object && objectId) {
-			select(() => selectCanvasObject(objectId));
+			// Right-clicking keeps a selection that contains the object and selects
+			// a whole group, so the menu acts on them. Locked objects can be
+			// right-clicked to unlock them.
+			const movable = object.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
+			select(() => {
+				if (movable && selectionIds().includes(movable)) return;
+				const group = movable ? objectGroup(movable) : undefined;
+				if (movable && group && group !== enteredGroup) selectObjects(withGroups([movable]));
+				else selectCanvasObject(objectId);
+			});
 			open('Object actions', objectMenuEntries(object));
 			return;
 		}
@@ -3074,7 +3331,7 @@ stageArea.addEventListener('pointerdown', (event) => {
 		return;
 	}
 	if (target?.closest('.tool-strip')) return;
-	if (!target?.closest(`${canvasObjectSelector}, [data-editor-resize-handle], [data-editor-move-table]`)) {
+	if (!target?.closest(`${canvasObjectSelector}, [data-editor-resize-handle], [data-editor-move-table]`) || lockedTarget(target)) {
 		const additive = event.shiftKey || event.metaKey || event.ctrlKey;
 		if (!additive) selectCanvasObject('');
 		beginMarquee(event, additive);
@@ -3104,10 +3361,11 @@ function beginMarquee(event: PointerEvent, additive: boolean) {
 		Object.assign(marquee.style, { left: `${left - stageRect.left}px`, top: `${top - stageRect.top}px`, width: `${width}px`, height: `${height}px` });
 		const hits = [...viewport.querySelectorAll<HTMLElement>('.slide-canvas [data-object-id]')].filter((element) => {
 			if (element.parentElement?.closest('[data-object-id]')) return false;
+			if (isLocked(element.dataset.objectId)) return false;
 			const rect = element.getBoundingClientRect();
 			return rect.width > 0 && rect.right >= left && rect.left <= left + width && rect.bottom >= top && rect.top <= top + height;
 		}).map((element) => element.dataset.objectId!);
-		const ids = [...initial, ...hits.filter((id) => !initial.includes(id))];
+		const ids = [...initial, ...withGroups(hits).filter((id) => !initial.includes(id))];
 		if (ids.join() !== selectionIds().join()) selectObjects(ids);
 	};
 	const onUp = (upEvent: PointerEvent) => {
@@ -3132,7 +3390,7 @@ stageArea.addEventListener('click', (event) => {
 	const start = textEdit.outsidePointerDown;
 	textEdit.outsidePointerDown = undefined;
 	if (!start || textEdit.input?.contains(target) || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
-	const object = target.closest<HTMLElement>(canvasObjectSelector);
+	const object = lockedTarget(target) ? null : target.closest<HTMLElement>(canvasObjectSelector);
 	const id = canvasObjectId(object) ?? (target.closest('[data-editor-resize-handle]') ? selectedObjectId : '');
 	event.preventDefault();
 	finishTextEditThen(() => selectCanvasObject(id));
@@ -3142,15 +3400,18 @@ objectList?.addEventListener('click', (event) => {
 	const button = eventTargetElement(event)?.closest<HTMLButtonElement>('button.object-list-item');
 	const id = button?.dataset.listObjectId;
 	if (!id) return;
+	// The list selects one object, also inside a group or when it is locked.
+	const select = () => {
+		const movable = canvasElementById(id)?.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
+		enteredGroup = movable ? objectGroup(movable) : undefined;
+		selectCanvasObject(id);
+		bringSelectedObjectIntoView();
+	};
 	if (textEdit) {
-		finishTextEditThen(() => {
-			selectCanvasObject(id);
-			bringSelectedObjectIntoView();
-		});
+		finishTextEditThen(select);
 		return;
 	}
-	selectCanvasObject(id);
-	bringSelectedObjectIntoView();
+	select();
 });
 
 window.addEventListener('pointerdown', (event) => {
@@ -3287,6 +3548,7 @@ window.addEventListener('keydown', (event) => {
 	if (event.key === 'Escape') {
 		selectedObjectId = '';
 		extraSelection = [];
+		enteredGroup = undefined;
 		updateSelectionInspector();
 	}
 	if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
@@ -3313,6 +3575,15 @@ window.addEventListener('keydown', (event) => {
 	const inSlideList = Boolean(targetElement?.closest('#slide-list'));
 	const modifier = event.metaKey || event.ctrlKey;
 	const textSelected = !(document.getSelection()?.isCollapsed ?? true);
+	if (modifier && !event.altKey && !inSlideList && selectedMovableId() && ['g', 'l'].includes(event.key.toLowerCase())) {
+		// ⌘G / ⇧⌘G group and ungroup, ⌘L / ⇧⌘L lock and unlock the selection.
+		event.preventDefault();
+		if (event.key.toLowerCase() === 'g') {
+			if (event.shiftKey) ungroupSelection();
+			else groupSelection();
+		} else setSelectionLocked(!event.shiftKey);
+		return;
+	}
 	if (modifier && !event.altKey && !event.shiftKey && !inSlideList) {
 		const key = event.key.toLowerCase();
 		if (key === 'c' && selectedMovableId() && !textSelected) {
@@ -3329,8 +3600,9 @@ window.addEventListener('keydown', (event) => {
 			event.preventDefault();
 			const canvas = viewport.querySelector<HTMLElement>('.slide-canvas');
 			const all = [...(canvas?.querySelectorAll<HTMLElement>('[data-object-id]') ?? [])]
-				.filter((element) => !element.parentElement?.closest('[data-object-id]'))
+				.filter((element) => !element.parentElement?.closest('[data-object-id]') && !isLocked(element.dataset.objectId))
 				.map((element) => element.dataset.objectId!);
+			enteredGroup = undefined;
 			selectObjects(all);
 			return;
 		}
@@ -3398,11 +3670,12 @@ window.addEventListener('keydown', (event) => {
 		const step = event.shiftKey ? 10 : 1;
 		const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
 		const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
-		for (const id of selectionIds()) {
+		const ids = selectionIds().filter((id) => !isLocked(id));
+		for (const id of ids) {
 			const element = movableById(id);
 			if (element) offsetObject(id, element, dx, dy);
 		}
-		markLayoutChanged();
+		if (ids.length) markLayoutChanged();
 	}
 });
 

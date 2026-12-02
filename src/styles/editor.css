@@ -153,7 +153,10 @@ button { color: inherit; }
 .rail-tab-panel:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
 .object-panel { overflow: hidden; }
 .object-list { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; overflow: auto; padding: 3px 0 10px; }
-.object-list-item { width: 100%; min-width: 0; min-height: 34px; display: block; overflow: hidden; padding: 6px 8px; border: 1px solid transparent; border-radius: var(--ui-radius-sm); background: transparent; color: var(--ui-text-secondary); font-size: var(--ui-font-size-md); text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.object-list-item { width: 100%; min-width: 0; min-height: 34px; display: flex; align-items: center; gap: 6px; overflow: hidden; padding: 6px 8px; border: 1px solid transparent; border-radius: var(--ui-radius-sm); background: transparent; color: var(--ui-text-secondary); font-size: var(--ui-font-size-md); text-align: left; white-space: nowrap; cursor: pointer; }
+.object-list-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.object-list-lock { flex: none; display: grid; place-items: center; color: var(--ui-text-faint); }
+.object-list-lock svg, .selection-lock svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 .object-list-item:hover { border-color: var(--ui-border); background: var(--ui-accent-subtle); }
 .object-list-item[aria-pressed='true'] { border-color: var(--ui-accent-border-soft); background: var(--ui-accent-soft); color: var(--ui-accent-text); }
 .object-list-empty { margin: 12px 3px; color: var(--ui-text-muted); font-size: var(--ui-font-size-sm); line-height: 1.5; }
@@ -400,6 +403,14 @@ button { color: inherit; }
 .editor-object:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
 .editor-selection-overlay { position: absolute; z-index: 2147483000; box-sizing: border-box; border: 1px solid var(--ui-selection); pointer-events: none; }
 .editor-group-outline { position: absolute; z-index: 2147483000; box-sizing: border-box; border: 1px dashed var(--ui-selection); pointer-events: none; }
+/* A group frame sits just outside its members. */
+.editor-group-bounds { position: absolute; z-index: 2147483000; box-sizing: border-box; outline: 1.5px dashed var(--ui-selection); outline-offset: 6px; pointer-events: none; }
+.editor-group-bounds.is-entered { outline-color: var(--ui-selection-hover); }
+.editor-object[data-editor-locked] { cursor: default; }
+.editor-object[data-editor-locked]:hover { outline: 0; }
+.editor-selection-overlay.is-locked { border-style: dashed; }
+.selection-lock { position: absolute; top: -19px; right: -1px; display: grid; place-items: center; width: 19px; height: 17px; border-radius: var(--ui-radius-sm) var(--ui-radius-sm) 0 0; background: var(--ui-selection); color: var(--ui-on-selection); }
+.selection-lock[hidden] { display: none; }
 .editor-marquee { position: absolute; z-index: 4; border: 1px solid var(--ui-selection); background: var(--ui-selection-hover); pointer-events: none; }
 .align-section { margin: 0 0 16px; padding-top: 0; border-top: 0; }
 .distribute-row { margin-top: 8px; }

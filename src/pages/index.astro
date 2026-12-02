@@ -141,6 +141,14 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 									<button type="button" class="segment" data-distribute="vertical" aria-label="Distribute vertically" title="Distribute vertically">Distribute ↕</button>
 								</div>
 							</div>
+							<div class="style-section align-section" id="group-fields">
+								<div class="property-label"><span>Group and lock</span><output class="unit-label" id="group-state"></output></div>
+								<div class="segmented arrange-row" role="group" aria-label="Group and lock">
+									<button type="button" class="segment" id="group-objects" title="Group">Group</button>
+									<button type="button" class="segment" id="ungroup-objects" title="Ungroup">Ungroup</button>
+									<button type="button" class="segment" id="lock-objects" aria-pressed="false" title="Lock">Lock</button>
+								</div>
+							</div>
 							<div id="layout-fields">
 								<div id="position-fields">
 								<div class="property-label"><span id="position-label">Position</span><span class="unit-label">PX</span></div>
