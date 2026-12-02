@@ -10,6 +10,7 @@ import {
   moveSlide,
   readProject,
   readSlideObject,
+  restoreSlide,
   restoreSlideContent,
   RevisionConflictError,
   saveImageAsset,
@@ -150,6 +151,16 @@ describe('object and slide operations', () => {
     expect(project.slides.map((slide) => slide.id)).toEqual(['end', 'intro']);
     await expect(readFile(path.join(root, 'slides/notes.md'))).rejects.toThrow();
     await expect(readFile(path.join(root, 'slides/notes.layout.json'))).rejects.toThrow();
+
+    project = await restoreSlide(root, {
+      index: 1,
+      slide: { id: 'notes', title: 'Notes', source: '# Notes\n\nPlain paragraph.\n', format: 'md', layout: { version: 1, objects: { x: { zIndex: 2 } } } },
+    });
+    expect(project.slides.map((slide) => slide.id)).toEqual(['end', 'notes', 'intro']);
+    expect(await readFile(path.join(root, 'slides/notes.md'), 'utf8')).toBe('# Notes\n\nPlain paragraph.\n');
+    expect(project.slides[1].layout.objects).toEqual({ x: { zIndex: 2 } });
+    await expect(restoreSlide(root, { index: 0, slide: { id: 'notes', title: 'Again', source: '', layout: { version: 1, objects: {} } } }))
+      .rejects.toBeInstanceOf(RevisionConflictError);
   });
 
   it('reorders and deletes sections of a single-file presentation', async () => {
@@ -163,5 +174,9 @@ describe('object and slide operations', () => {
     expect(source.startsWith('---\ntitle: One file\n---\n\n{/* mekurist:slide id="third" */}\n\n# Third\n')).toBe(true);
     expect(source).not.toContain('# First');
     expect(source).toContain('# Second\n\nTwo\n');
+
+    project = await restoreSlide(root, { index: 1, slide: { id: 'first', title: 'First', source: '# First\n\nOne\n', layout: { version: 1, objects: {} } } });
+    expect(project.slides.map((slide) => slide.id)).toEqual(['third', 'first', 'second']);
+    expect(project.slides[1].source).toContain('# First\n\nOne');
   });
 });

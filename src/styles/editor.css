@@ -171,6 +171,9 @@ button { color: inherit; }
 	transition: border-color .15s ease, background .15s ease, box-shadow .15s ease;
 }
 .slide-card:hover { background: var(--ui-surface-subtle); border-color: var(--ui-border); }
+.slide-card.is-dragging { opacity: .45; }
+.slide-card.drop-before { box-shadow: 0 -3px 0 var(--ui-accent); }
+.slide-card.drop-after { box-shadow: 0 3px 0 var(--ui-accent); }
 .slide-card.is-active { background: var(--ui-surface-subtle); border-color: var(--ui-accent-border); box-shadow: 0 0 0 1px var(--ui-accent-soft); }
 .slide-thumbnail {
 	position: relative;

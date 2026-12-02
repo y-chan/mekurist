@@ -550,6 +550,52 @@ export async function deleteSlide(
   });
 }
 
+export interface SlideRecord {
+  id: string;
+  title: string;
+  transition?: Transition;
+  source: string;
+  format?: 'md' | 'mdx';
+  layout: unknown;
+}
+
+/** Put a deleted slide back at `index` with its original ID, source and layout. */
+export async function restoreSlide(
+  projectRoot: string,
+  input: { index: number; slide: SlideRecord },
+): Promise<Project> {
+  const { slide } = input;
+  if (!Number.isInteger(input.index) || input.index < 0) throw new ProjectStoreError('Choose a valid slide position.');
+  if (!SAFE_SLIDE_ID.test(slide.id)) throw new ProjectStoreError(`Invalid slide id "${slide.id}".`);
+  if (typeof slide.title !== 'string' || typeof slide.source !== 'string' || slide.source.includes('\0') || !slide.source.isWellFormed()) {
+    throw new ProjectStoreError('The slide record is invalid.');
+  }
+  if (slide.transition !== undefined && !isTransition(slide.transition)) throw new ProjectStoreError('The slide transition is unsupported.');
+  const layout = validateLayout(slide.layout);
+  const layoutBytes = Object.keys(layout.objects).length ? serializeLayout(layout) : undefined;
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    if (snapshot.slides.has(slide.id)) throw new RevisionConflictError(`Slide "${slide.id}" already exists.`);
+    if (snapshot.storageFormat === 'single-mdx') {
+      const ordered = snapshot.manifest.slides.map((candidate) => snapshot.slides.get(candidate.id)!);
+      const index = Math.min(input.index, ordered.length);
+      const insertAt = index === 0
+        ? ordered[0]?.sourceFile.container?.start ?? snapshot.singleFileText!.length
+        : ordered[index - 1]!.sourceFile.container!.end;
+      const content = ensureSlideMarker(slide.source, slide.id, slide.transition);
+      editSource(() => assertParsable(content, 'mdx'));
+      return insertSingleMdxSection(snapshot, insertAt, content, slide.id, undefined, layoutBytes);
+    }
+    const format = slide.format ?? 'mdx';
+    editSource(() => assertParsable(slide.source, format));
+    const result = await insertSlide(snapshot, {
+      title: slide.title,
+      ...(slide.transition && slide.transition !== 'none' ? { transition: slide.transition } : {}),
+    }, { format, bytes: Buffer.from(slide.source, 'utf8') }, undefined, layoutBytes, undefined, { id: slide.id, index: input.index });
+    return result.project;
+  });
+}
+
 /** Move a slide to a new position in the slide order. */
 export async function moveSlide(
   projectRoot: string,
@@ -700,14 +746,22 @@ async function insertSlide(
   afterId?: string,
   layoutBytes?: Buffer,
   sourceRevision?: string,
+  options: { id?: string; index?: number } = {},
 ): Promise<{ project: Project; id: string }> {
   await assertSafeDirectory(snapshot.root, 'slides');
+  const taken = async (candidate: string) => snapshot.slides.has(candidate) ||
+    await exists(safeJoin(snapshot.root, `slides/${candidate}.md`)) ||
+    await exists(safeJoin(snapshot.root, `slides/${candidate}.mdx`)) ||
+    await exists(safeJoin(snapshot.root, `slides/${candidate}.layout.json`));
   let id: string;
-  do {
-    id = randomUUID();
-  } while (snapshot.slides.has(id) || await exists(safeJoin(snapshot.root, `slides/${id}.md`)) ||
-    await exists(safeJoin(snapshot.root, `slides/${id}.mdx`)) ||
-    await exists(safeJoin(snapshot.root, `slides/${id}.layout.json`)));
+  if (options.id) {
+    id = options.id;
+    if (await taken(id)) throw new RevisionConflictError(`A slide or file named "${id}" already exists.`);
+  } else {
+    do {
+      id = randomUUID();
+    } while (await taken(id));
+  }
 
   const sourcePath = safeJoin(snapshot.root, `slides/${id}.${source.format}`);
   const layoutPath = safeJoin(snapshot.root, `slides/${id}.layout.json`);
@@ -722,7 +776,8 @@ async function insertSlide(
     }
 
     const slides = [...snapshot.manifest.slides];
-    const index = afterId ? slides.findIndex((slide) => slide.id === afterId) + 1 : slides.length;
+    const index = options.index !== undefined ? Math.min(options.index, slides.length)
+      : afterId ? slides.findIndex((slide) => slide.id === afterId) + 1 : slides.length;
     slides.splice(index, 0, { ...metadata, id });
     const manifest = { ...snapshot.manifest, slides };
     await assertSafeDestination(snapshot.root, 'presentation.json', false);

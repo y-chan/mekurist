@@ -60,6 +60,8 @@ Use Markdown or registered MDX components here.
 
 The editor derives slide IDs from heading text and writes an invisible MDX comment with the ID when it first saves slide text or layout. That keeps layout sidecars and slide links attached if the heading is renamed. Before that first save, renaming an H1 changes its derived ID; duplicate titles get numbered IDs. The same comment can set a transition, for example `{/* mekurist:slide id="second-slide" transition="fade" */}` immediately before a heading. Shared ESM imports before the first slide are not supported; register reusable components in `mekurist.config.ts`.
 
+In the Slides panel, drag a thumbnail to reorder slides, or use **Move up** and **Move down** in its right-click menu or ⌥↑ and ⌥↓. Press Delete on a selected thumbnail, or choose **Delete slide**, to remove the slide with its source and layout files. Adding, duplicating, moving and deleting slides can be undone.
+
 In the split-file format, add a file and append its ID and title to the manifest to add a slide. Reorder the manifest entries to change slide order. Each slide has a distinct ID. Reuse an object ID across slides to match it during Magic Move and keep it unique within each slide.
 
 Write inline LaTeX as `$E = mc^2$` in Markdown or MDX. For a display equation, place the LaTeX between two lines containing only `$$`. For a formula you can position on the canvas, use `<Math id="ratio" tex="\frac{1}{2}" />` in MDX. The editor and static presentation bundle KaTeX's styles and fonts.

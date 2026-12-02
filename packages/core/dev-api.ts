@@ -12,6 +12,7 @@ import {
   readProject,
   readSlideObject,
   readSlideText,
+  restoreSlide,
   restoreSlideContent,
   saveImageAsset,
   saveLayout,
@@ -280,6 +281,28 @@ async function handleRequest(
       }
       if (request.method !== 'POST') return methodNotAllowed(response, 'POST, PATCH, DELETE');
       const body = await readJsonBody(request);
+      if (isRecord(body) && body.restore !== undefined) {
+        const restore = body.restore;
+        if (!isRecord(restore) || typeof restore.index !== 'number' || !isRecord(restore.slide) ||
+            typeof restore.slide.id !== 'string' || typeof restore.slide.title !== 'string' ||
+            typeof restore.slide.source !== 'string' ||
+            (restore.slide.format !== undefined && restore.slide.format !== 'md' && restore.slide.format !== 'mdx') ||
+            (restore.slide.transition !== undefined && !isTransition(restore.slide.transition))) {
+          return sendJson(response, 400, { error: 'Expected { restore: { index, slide } }.' });
+        }
+        const slide = restore.slide;
+        return sendJson(response, 201, await restoreSlide(context.root, {
+          index: restore.index,
+          slide: {
+            id: slide.id as string,
+            title: slide.title as string,
+            source: slide.source as string,
+            layout: slide.layout,
+            ...(slide.format ? { format: slide.format as 'md' | 'mdx' } : {}),
+            ...(slide.transition ? { transition: slide.transition as Transition } : {}),
+          },
+        }));
+      }
       if (!isRecord(body) || (body.afterId !== undefined && (typeof body.afterId !== 'string' || !body.afterId))) {
         return sendJson(response, 400, { error: 'Expected an optional afterId.' });
       }

@@ -216,7 +216,23 @@ function renderSlideList() {
 		caption.innerHTML = `<span class="slide-number">${String(index + 1).padStart(2, '0')}</span><strong></strong>`;
 		caption.querySelector('strong')!.textContent = slide.title || `Untitled slide ${index + 1}`;
 		button.append(preview, caption);
+		button.draggable = true;
 		button.addEventListener('click', () => void selectSlide(slide.id));
+		button.addEventListener('dragstart', (event) => {
+			if (!event.dataTransfer || slideMutation) {
+				event.preventDefault();
+				return;
+			}
+			draggedSlideId = slide.id;
+			event.dataTransfer.effectAllowed = 'move';
+			event.dataTransfer.setData('text/plain', slide.title || slide.id);
+			button.classList.add('is-dragging');
+		});
+		button.addEventListener('dragend', () => {
+			draggedSlideId = undefined;
+			button.classList.remove('is-dragging');
+			clearSlideDropIndicator();
+		});
 		slideList.append(button);
 		void renderThumbnail(slide, preview, livePreview);
 	});
@@ -224,6 +240,46 @@ function renderSlideList() {
 		slideList.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true });
 	}
 }
+
+let draggedSlideId: string | undefined;
+
+function clearSlideDropIndicator() {
+	slideList.querySelectorAll('.drop-before, .drop-after').forEach((card) => card.classList.remove('drop-before', 'drop-after'));
+}
+
+/** Where a dragged slide would land: the index it takes after the move. */
+function slideDropTarget(event: DragEvent) {
+	const cards = [...slideList.querySelectorAll<HTMLElement>('.slide-card')];
+	if (!cards.length || !draggedSlideId || !project) return undefined;
+	let before = cards.findIndex((card) => {
+		const rect = card.getBoundingClientRect();
+		return event.clientY < rect.top + rect.height / 2;
+	});
+	if (before < 0) before = cards.length;
+	const from = project.slides.findIndex((slide) => slide.id === draggedSlideId);
+	return { before, cards, toIndex: before > from ? before - 1 : before };
+}
+
+slideList.addEventListener('dragover', (event) => {
+	const target = slideDropTarget(event);
+	if (!target) return;
+	event.preventDefault();
+	event.dataTransfer!.dropEffect = 'move';
+	clearSlideDropIndicator();
+	if (target.before < target.cards.length) target.cards[target.before].classList.add('drop-before');
+	else target.cards.at(-1)?.classList.add('drop-after');
+});
+slideList.addEventListener('dragleave', (event) => {
+	if (!slideList.contains(event.relatedTarget as Node | null)) clearSlideDropIndicator();
+});
+slideList.addEventListener('drop', (event) => {
+	const target = slideDropTarget(event);
+	const id = draggedSlideId;
+	clearSlideDropIndicator();
+	if (!target || !id) return;
+	event.preventDefault();
+	whenTextIdle(() => void moveSlideTo(id, target.toIndex));
+});
 
 async function renderThumbnail(slide: Slide, preview: HTMLElement, target: HTMLElement) {
 	const key = `${slide.id}@${slide.revision}`;
@@ -1554,6 +1610,11 @@ async function insertEditorSlide(mode: 'add' | 'duplicate') {
 		selectedObjectId = '';
 		updateSlideChrome();
 		await renderActiveSlide();
+		const created = slideStates.get(newId);
+		const index = project?.slides.findIndex((slide) => slide.id === newId) ?? -1;
+		if (created && index >= 0) {
+			pushHistory({ kind: 'slide-insert', label: duplicate ? 'Duplicate slide' : 'Add slide', slideId: newId, record: slideRecord(created), index });
+		}
 		showToast(duplicate ? 'Slide duplicated' : 'Slide added');
 	} catch (error) {
 		showToast(error instanceof Error ? error.message : failure);
@@ -1780,8 +1841,11 @@ async function duplicateSelectedObject() {
 }
 
 type SlideSnapshot = { source: string; layout: Layout; format?: 'md' | 'mdx' };
+type SlideRecord = { id: string; title: string; transition?: Transition; source: string; format?: 'md' | 'mdx'; layout: Layout };
 type HistoryEntry =
 	| { kind: 'layout'; label: string; slideId: string; before: Layout; after: Layout }
+	| { kind: 'slide-insert' | 'slide-delete'; label: string; slideId: string; record: SlideRecord; index: number }
+	| { kind: 'slide-move'; label: string; slideId: string; from: number; to: number }
 	| {
 		kind: 'source'; label: string; slideId: string;
 		before: SlideSnapshot; after: SlideSnapshot; beforeRevision: string; afterRevision: string;
@@ -1867,6 +1931,24 @@ async function stepHistory(direction: 'undo' | 'redo') {
 }
 
 async function applyHistory(entry: HistoryEntry, direction: 'undo' | 'redo'): Promise<boolean> {
+	if (entry.kind === 'slide-move') {
+		const [from, to] = direction === 'undo' ? [entry.to, entry.from] : [entry.from, entry.to];
+		if (project?.slides.findIndex((slide) => slide.id === entry.slideId) !== from) {
+			showToast('The slide order changed since then.');
+			return false;
+		}
+		return moveSlideTo(entry.slideId, to, false);
+	}
+	if (entry.kind === 'slide-insert' || entry.kind === 'slide-delete') {
+		const remove = (entry.kind === 'slide-delete') === (direction === 'redo');
+		if (!remove) return restoreDeletedSlide(entry.record, entry.index);
+		const state = slideStates.get(entry.slideId);
+		if (!state || state.slide.source !== entry.record.source || !sameLayout(state.draft, entry.record.layout)) {
+			showToast('That slide changed since then.');
+			return false;
+		}
+		return deleteSlideById(entry.slideId, false);
+	}
 	if (!slideStates.has(entry.slideId)) {
 		showToast('That slide no longer exists.');
 		return false;
@@ -1895,6 +1977,7 @@ async function applyHistory(entry: HistoryEntry, direction: 'undo' | 'redo'): Pr
 		scheduleLayoutSave(state);
 		return true;
 	}
+	if (entry.kind !== 'source') return false;
 	const target = direction === 'undo' ? entry.before : entry.after;
 	const expected = direction === 'undo' ? entry.afterRevision : entry.beforeRevision;
 	const result = await mutateSlideSource(`Could not ${direction}.`, async (current) => {
@@ -1910,6 +1993,102 @@ async function applyHistory(entry: HistoryEntry, direction: 'undo' | 'redo'): Pr
 	else entry.afterRevision = revision;
 	if (selectedObjectId && !selectedElement()) selectCanvasObject('');
 	return true;
+}
+
+function slideRecord(state: SlideState): SlideRecord {
+	const { slide } = state;
+	return {
+		id: slide.id,
+		title: slide.title,
+		...(slide.transition ? { transition: slide.transition } : {}),
+		source: slide.source,
+		...(slide.format ? { format: slide.format } : {}),
+		layout: clone(state.draft),
+	};
+}
+
+/** Run a request that changes the slide list and show the returned project. */
+async function mutateSlideList(failure: string, request: () => Promise<Response>, settle: SlideState[] = []) {
+	if (!project || slideMutation) return undefined;
+	if (textEdit) throw new Error('Finish editing text first.');
+	slideMutation = true;
+	updateSlideActions();
+	try {
+		for (const state of slideStates.values()) commitLayoutHistory(state);
+		await Promise.all([...slideStates.values()].map((slide) => slide.saving ? slide.savePromise : undefined));
+		for (const state of settle) await settleSlide(state);
+		const response = await request();
+		const body = await response.json().catch(() => ({})) as { project?: Project; error?: string };
+		if (response.status === 409) {
+			slideMutation = false;
+			await refreshProject();
+		}
+		if (!response.ok || body.error) throw new Error(body.error || failure);
+		const nextProject = (body.project ?? body) as Project;
+		installProject(nextProject);
+		return nextProject;
+	} catch (error) {
+		showToast(error instanceof Error ? error.message : failure);
+		return undefined;
+	} finally {
+		slideMutation = false;
+		updateSlideActions();
+	}
+}
+
+async function deleteSlideById(slideId: string, record = true): Promise<boolean> {
+	const state = slideStates.get(slideId);
+	if (!state || !project) return false;
+	const index = project.slides.findIndex((slide) => slide.id === slideId);
+	const neighbor = project.slides[index + 1]?.id ?? project.slides[index - 1]?.id ?? '';
+	const wasCurrent = currentId === slideId;
+	let snapshot: SlideRecord | undefined;
+	const result = await mutateSlideList('Could not delete the slide.', () => {
+		snapshot = slideRecord(state);
+		return jsonRequest('api/slides', 'DELETE', { id: slideId, revision: state.revision });
+	}, [state]);
+	if (!result || !snapshot) return false;
+	if (wasCurrent || !slideStates.has(currentId)) currentId = slideStates.has(neighbor) ? neighbor : result.slides[0]?.id ?? '';
+	selectedObjectId = '';
+	updateSlideChrome();
+	updateSelectionInspector();
+	await renderActiveSlide();
+	if (record) {
+		pushHistory({ kind: 'slide-delete', label: 'Delete slide', slideId, record: snapshot, index });
+		showToast('Slide deleted');
+	}
+	return true;
+}
+
+async function restoreDeletedSlide(record: SlideRecord, index: number): Promise<boolean> {
+	const result = await mutateSlideList('Could not restore the slide.', () =>
+		jsonRequest('api/slides', 'POST', { restore: { index, slide: record } }));
+	if (!result || !slideStates.has(record.id)) return false;
+	currentId = record.id;
+	selectedObjectId = '';
+	updateSlideChrome();
+	await renderActiveSlide();
+	return true;
+}
+
+async function moveSlideTo(slideId: string, toIndex: number, record = true): Promise<boolean> {
+	if (!project) return false;
+	const from = project.slides.findIndex((slide) => slide.id === slideId);
+	const to = Math.max(0, Math.min(toIndex, project.slides.length - 1));
+	if (from < 0 || from === to) return false;
+	const currentRevision = currentState()?.revision;
+	const result = await mutateSlideList('Could not move the slide.', () =>
+		jsonRequest('api/slides', 'PATCH', { id: slideId, toIndex: to }), [...slideStates.values()].filter((state) => state.dirty));
+	if (!result) return false;
+	if (record) pushHistory({ kind: 'slide-move', label: 'Move slide', slideId, from, to });
+	updateSlideChrome();
+	if (currentState()?.revision !== currentRevision) await renderActiveSlide();
+	return true;
+}
+
+function moveSlideBy(slideId: string, step: -1 | 1) {
+	const index = project?.slides.findIndex((slide) => slide.id === slideId) ?? -1;
+	if (index >= 0) void moveSlideTo(slideId, index + step);
 }
 
 async function reloadExternal() {
@@ -2001,6 +2180,7 @@ function openPresenter(slideId = currentId) {
 }
 
 function slideMenuEntries(slideId: string): ContextMenuEntry[] {
+	const index = project?.slides.findIndex((slide) => slide.id === slideId) ?? -1;
 	return [
 		{ label: 'Add slide', disabled: !project || slideMutation, action: () => runOnSlide(slideId, () => void insertEditorSlide('add')) },
 		{
@@ -2009,6 +2189,10 @@ function slideMenuEntries(slideId: string): ContextMenuEntry[] {
 			disabled: !slideStates.has(slideId) || slideMutation,
 			action: () => runOnSlide(slideId, () => void insertEditorSlide('duplicate')),
 		},
+		{ type: 'separator' },
+		{ label: 'Move up', shortcut: '⌥↑', disabled: slideMutation || index <= 0, action: () => whenTextIdle(() => moveSlideBy(slideId, -1)) },
+		{ label: 'Move down', shortcut: '⌥↓', disabled: slideMutation || index < 0 || index >= (project?.slides.length ?? 0) - 1, action: () => whenTextIdle(() => moveSlideBy(slideId, 1)) },
+		{ label: 'Delete slide', disabled: slideMutation || !slideStates.has(slideId), action: () => whenTextIdle(() => void deleteSlideById(slideId)) },
 		{ type: 'separator' },
 		{ label: 'Present from this slide', action: () => openPresenter(slideId) },
 	];
@@ -2391,6 +2575,16 @@ window.addEventListener('keydown', (event) => {
 	const focusedCanvasObject = targetElement?.closest<HTMLElement>('.slide-canvas [data-object-id], .slide-canvas [data-text-target]');
 	const verticalArrow = event.key === 'ArrowUp' || event.key === 'ArrowDown';
 	const focusedSelection = Boolean(focusedCanvasObject && selected && canvasObjectId(focusedCanvasObject) === selectedObjectId);
+	if (inSlideList && !modifier && (event.key === 'Delete' || event.key === 'Backspace') && currentId) {
+		event.preventDefault();
+		void deleteSlideById(currentId);
+		return;
+	}
+	if (verticalArrow && inSlideList && event.altKey) {
+		event.preventDefault();
+		if (!drag && !slideMutation && currentId) moveSlideBy(currentId, event.key === 'ArrowUp' ? -1 : 1);
+		return;
+	}
 	if (verticalArrow && inSlideList) {
 		if (!drag && !slideMutation) {
 			event.preventDefault();

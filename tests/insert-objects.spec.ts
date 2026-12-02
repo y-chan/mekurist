@@ -54,7 +54,7 @@ test('inserts, copies and deletes text, shapes and images from the toolbar', asy
   // The 2 × 1 test image is too small to click on the canvas.
   await page.locator('#objects-tab').click();
   await page.locator('#object-list [data-list-object-id="image"]').click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Delete' }).click();
+  await page.getByRole('menuitem', { name: 'Delete', exact: false }).first().click();
   await expect(image).toHaveCount(0);
   await page.locator('#slides-tab').click();
 
