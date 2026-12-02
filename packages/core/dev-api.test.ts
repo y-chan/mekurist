@@ -93,6 +93,31 @@ describe('dev API', () => {
     expect(unsupported.status).toBe(422);
   });
 
+  it('validates object kinds and edits literal attributes', async () => {
+    const headers = { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:4321' };
+    const revision = async () => JSON.parse((await request('/deck/api/project')).body).slides[1].revision as string;
+    const unknown = await request('/deck/api/objects', { method: 'POST', headers, body: JSON.stringify({ id: 'editable', revision: await revision(), kind: 'polygon' }) });
+    expect(unknown.status).toBe(400);
+    const inserted = await request('/deck/api/objects', { method: 'POST', headers, body: JSON.stringify({ id: 'editable', revision: await revision(), kind: 'arrow' }) });
+    expect(inserted.status).toBe(201);
+    expect(JSON.parse(inserted.body).objectId).toBe('arrow');
+
+    const attribute = (value: unknown, name = 'head') => request('/deck/api/object-attributes', {
+      method: 'PUT', headers, body: JSON.stringify({ id: 'editable', objectId: 'arrow', name, value, revision: '' }),
+    });
+    expect((await attribute(3)).status).toBe(400);
+    const saved = await request('/deck/api/object-attributes', {
+      method: 'PUT', headers, body: JSON.stringify({ id: 'editable', objectId: 'arrow', name: 'head', value: 'both', revision: await revision() }),
+    });
+    expect(saved.status).toBe(200);
+    expect(JSON.parse(saved.body).slides[1].source).toContain('<Arrow id="arrow" head="both" />');
+    expect((await attribute('none')).status).toBe(409);
+    const refused = await request('/deck/api/object-attributes', {
+      method: 'PUT', headers, body: JSON.stringify({ id: 'editable', objectId: 'arrow', name: 'id', value: 'other', revision: await revision() }),
+    });
+    expect(refused.status).toBe(422);
+  });
+
   async function request(
     url: string,
     options: { method?: string; headers?: Record<string, string>; body?: string } = {},

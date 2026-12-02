@@ -350,6 +350,8 @@ button { color: inherit; }
 .segment svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
 .toggle-button { height: 33px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-sm); background: var(--ui-field); }
 .arrange-label { margin-top: 16px; }
+.line-label { margin-top: 16px; }
+[data-line-dash-option='dotted'] svg { stroke-width: 2.2; }
 .arrange-row { margin: 0 17px; }
 .arrange-row .segment { font-size: var(--ui-font-size-sm); }
 .color-field { height: 33px; display: flex; align-items: center; gap: 8px; margin: 9px 17px 0; padding: 0 4px 0 8px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-sm); background: var(--ui-field); }
@@ -435,6 +437,9 @@ button { color: inherit; }
 .editor-resize-handle { position: absolute; right: -5px; bottom: -5px; width: 10px; height: 10px; padding: 0; border: 1.5px solid var(--ui-on-selection); border-radius: var(--ui-radius-xs); background: var(--ui-selection); box-shadow: 0 0 0 1px var(--ui-selection); pointer-events: auto; cursor: nwse-resize; }
 .is-dragging-canvas, .is-dragging-canvas * { cursor: grabbing !important; user-select: none !important; }
 .is-dragging-canvas .editor-resize-handle { cursor: nwse-resize !important; }
+.editor-selection-overlay.is-line { border-color: transparent; }
+.editor-line-handle { position: absolute; width: var(--line-handle-size, 12px); height: var(--line-handle-size, 12px); box-sizing: border-box; padding: 0; border: calc(var(--line-handle-size, 12px) / 6) solid var(--ui-on-selection); border-radius: 50%; background: var(--ui-selection); box-shadow: 0 0 0 1px var(--ui-selection); transform: translate(-50%, -50%); pointer-events: auto; cursor: crosshair; }
+.is-dragging-canvas .editor-line-handle { cursor: crosshair !important; }
 
 .toast { position: fixed; z-index: 25; right: 22px; bottom: 19px; max-width: min(440px, calc(100vw - 32px)); padding: 10px 14px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-md); background: var(--ui-surface); color: var(--ui-text-secondary); box-shadow: var(--ui-shadow-popover); font-size: var(--ui-font-size-md); opacity: 0; pointer-events: none; transform: translateY(7px); transition: opacity .18s ease, transform .18s ease; }
 .toast.is-visible { opacity: 1; transform: translateY(0); }

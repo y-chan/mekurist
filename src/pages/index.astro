@@ -80,6 +80,12 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 							<button class="tool-button" type="button" data-insert="ellipse" aria-label="Ellipse" title="Ellipse (O)">
 								<svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="7.5" ry="6" /></svg>
 							</button>
+							<button class="tool-button" type="button" data-insert="line" aria-label="Line" title="Line (L)">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5" /></svg>
+							</button>
+							<button class="tool-button" type="button" data-insert="arrow" aria-label="Arrow" title="Arrow (A)">
+								<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 18.5 5.5" /><path d="M10 5h9v9" /></svg>
+							</button>
 							<button class="tool-button" type="button" data-insert="image" aria-label="Image" title="Image (I)">
 								<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="1.5" /><path d="m4.5 16 4.5-4.5 3.5 3.5 2.5-2.5 4.5 4.5" /><circle cx="15.5" cy="9.5" r="1.4" /></svg>
 							</button>
@@ -167,6 +173,26 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 								</div>
 								</div>
 							</div>
+							<div class="style-section" id="line-style-fields" hidden>
+								<div class="property-label"><span>Line</span></div>
+								<label class="color-field"><span>Stroke</span><input id="line-color" type="color" aria-label="Stroke color" /><output id="line-color-value"></output></label>
+								<div class="field-grid">
+									<label class="number-field"><span>PX</span><input id="line-width" type="number" min="1" max="64" step="1" aria-label="Stroke width" /></label>
+								</div>
+								<div class="property-label line-label"><span>Dash</span></div>
+								<div class="segmented arrange-row" role="group" aria-label="Dash">
+									<button type="button" class="segment" data-line-dash-option="solid" aria-pressed="false" aria-label="Solid" title="Solid"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12" /></svg></button>
+									<button type="button" class="segment" data-line-dash-option="dashed" aria-pressed="false" aria-label="Dashed" title="Dashed"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h3M6.5 8h3M11 8h3" /></svg></button>
+									<button type="button" class="segment" data-line-dash-option="dotted" aria-pressed="false" aria-label="Dotted" title="Dotted"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8h0M6 8h0M9.5 8h0M13 8h0" /></svg></button>
+								</div>
+								<div class="property-label line-label"><span>Arrowheads</span></div>
+								<div class="segmented arrange-row" role="group" aria-label="Arrowheads">
+									<button type="button" class="segment" data-line-head-option="none" aria-pressed="false" aria-label="No arrowheads" title="No arrowheads"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12" /></svg></button>
+									<button type="button" class="segment" data-line-head-option="start" aria-pressed="false" aria-label="Arrowhead at the start" title="Arrowhead at the start"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12M5.5 4.5 2 8l3.5 3.5" /></svg></button>
+									<button type="button" class="segment" data-line-head-option="end" aria-pressed="false" aria-label="Arrowhead at the end" title="Arrowhead at the end"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12M10.5 4.5 14 8l-3.5 3.5" /></svg></button>
+									<button type="button" class="segment" data-line-head-option="both" aria-pressed="false" aria-label="Arrowheads at both ends" title="Arrowheads at both ends"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5" /></svg></button>
+								</div>
+							</div>
 							<div class="style-section" id="text-style-fields">
 								<div class="property-label"><span>Text</span></div>
 								<div class="style-row">
@@ -212,11 +238,13 @@ if (!import.meta.env.DEV) return Astro.redirect(`${basePath}present/`);
 							</div>
 							<div class="style-section" id="appearance-fields">
 								<div class="property-label"><span>Appearance</span></div>
+								<div id="box-appearance-fields">
 								<label class="color-field"><span>Fill</span><input id="style-fill" type="color" aria-label="Fill color" data-style="background" /><output id="style-fill-value"></output><button type="button" class="clear-style" data-clear="background" aria-label="Remove fill" title="Remove fill">×</button></label>
 								<label class="color-field"><span>Border</span><input id="style-border-color" type="color" aria-label="Border color" data-style="borderColor" /><output id="style-border-color-value"></output><button type="button" class="clear-style" data-clear="border" aria-label="Remove border" title="Remove border">×</button></label>
 								<div class="field-grid">
 									<label class="number-field"><span>BW</span><input id="style-border-width" type="number" min="0" max="64" step="1" aria-label="Border width" data-style="borderWidth" /></label>
 									<label class="number-field"><span>R</span><input id="style-radius" type="number" min="0" step="1" aria-label="Corner radius" data-style="borderRadius" /></label>
+								</div>
 								</div>
 								<div class="field-grid">
 									<label class="number-field"><span>%</span><input id="style-opacity" type="number" min="0" max="100" step="5" aria-label="Opacity" data-style="opacity" /></label>

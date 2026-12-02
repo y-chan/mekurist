@@ -1,5 +1,19 @@
 import katex from 'katex';
 import React from 'react';
+import {
+	DEFAULT_LINE_DASH,
+	DEFAULT_LINE_HEAD,
+	DEFAULT_LINE_WIDTH,
+	isLineHead,
+	lineBoxHeight,
+	lineHeadSize,
+	LINE_STYLE_PROPERTY,
+	LINE_WIDTH_PROPERTY,
+	type LineComponentName,
+	type LineHead,
+} from './line.js';
+
+export * from './line.js';
 
 /** A React component exposed to MDX by a Mekurist plugin. */
 export interface ComponentDefinition<Props extends Record<string, unknown> = Record<string, unknown>> {
@@ -80,6 +94,89 @@ export function Shape({ id, shape = 'rectangle', fill = 'transparent', style, ..
 	});
 }
 
+export interface LineProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'children'> {
+	id?: string;
+	/** Which ends get an arrowhead. `Line` defaults to `none`, `Arrow` to `end`. */
+	head?: LineHead;
+}
+
+const headSize = 'var(--line-head-size)';
+const lineWidth = `var(${LINE_WIDTH_PROPERTY}, ${DEFAULT_LINE_WIDTH}px)`;
+
+function arrowhead(end: 'start' | 'end') {
+	return React.createElement('svg', {
+		key: end,
+		'data-line-part': `head-${end}`,
+		viewBox: '0 0 10 10',
+		preserveAspectRatio: 'none',
+		focusable: 'false',
+		style: {
+			position: 'absolute',
+			top: '50%',
+			[end === 'end' ? 'right' : 'left']: 0,
+			width: headSize,
+			height: headSize,
+			overflow: 'visible',
+			transform: end === 'end' ? 'translateY(-50%)' : 'translateY(-50%) scaleX(-1)',
+		},
+	}, React.createElement('path', { d: 'M0 0L10 5L0 10Z', fill: 'currentColor' }));
+}
+
+function lineComponent(name: LineComponentName) {
+	function LineComponent({ id, head, style, ...props }: LineProps) {
+		const heads = isLineHead(head) ? head : DEFAULT_LINE_HEAD[name];
+		const start = heads === 'start' || heads === 'both';
+		const end = heads === 'end' || heads === 'both';
+		const merged: Record<string, unknown> = {
+			boxSizing: 'border-box',
+			position: 'relative',
+			width: 320,
+			height: lineBoxHeight(DEFAULT_LINE_WIDTH),
+			...style,
+			// Derived from the stroke width, so the editor can change the width with CSS alone.
+			'--line-head-size': `calc(${lineWidth} * ${lineHeadSize(1) - lineHeadSize(0)} + ${lineHeadSize(0)}px)`,
+		};
+		// A number in layout styles means pixels, as the editor applies it.
+		const width = merged[LINE_WIDTH_PROPERTY];
+		if (typeof width === 'number') merged[LINE_WIDTH_PROPERTY] = `${width}px`;
+		const inset = `calc(${headSize} / 2)`;
+		return React.createElement('div', {
+			...props,
+			...(id ? { 'data-object-id': id } : {}),
+			'data-mekurist-component': name,
+			'data-line-head': heads,
+			role: props['aria-label'] ? 'img' : undefined,
+			'aria-hidden': props['aria-label'] ? undefined : true,
+			style: merged as React.CSSProperties,
+		}, [
+			React.createElement('span', {
+				key: 'shaft',
+				'data-line-part': 'shaft',
+				style: {
+					position: 'absolute',
+					left: start ? inset : 0,
+					right: end ? inset : 0,
+					top: `calc(50% - ${lineWidth} / 2)`,
+					borderTop: `${lineWidth} var(${LINE_STYLE_PROPERTY}, ${DEFAULT_LINE_DASH}) currentColor`,
+				},
+			}),
+			...(start ? [arrowhead('start')] : []),
+			...(end ? [arrowhead('end')] : []),
+		]);
+	}
+	LineComponent.displayName = name;
+	return LineComponent;
+}
+
+/**
+ * A straight line. Its box spans the length (width) and the stroke area (height);
+ * the line runs through the vertical center and `rotation` sets its angle.
+ */
+export const Line = lineComponent('Line');
+
+/** A line with an arrowhead at the end by default. */
+export const Arrow = lineComponent('Arrow');
+
 export interface MathProps extends React.HTMLAttributes<HTMLDivElement> {
 	tex?: string;
 	displayMode?: boolean;
@@ -106,5 +203,7 @@ export const standardPlugin = definePlugin({
 		defineComponent({ name: 'Image', renderer: 'react', component: Image, defaultSize: { width: 640, height: 360 } }),
 		defineComponent({ name: 'Shape', renderer: 'react', component: Shape, defaultSize: { width: 320, height: 180 } }),
 		defineComponent({ name: 'Math', renderer: 'react', component: MathFormula }),
+		defineComponent({ name: 'Line', renderer: 'react', component: Line, defaultSize: { width: 480, height: lineBoxHeight(DEFAULT_LINE_WIDTH) } }),
+		defineComponent({ name: 'Arrow', renderer: 'react', component: Arrow, defaultSize: { width: 480, height: lineBoxHeight(DEFAULT_LINE_WIDTH) } }),
 	],
 });

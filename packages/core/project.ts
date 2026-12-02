@@ -14,6 +14,7 @@ import matter from 'gray-matter';
 import { createProcessor } from '@mdx-js/mdx';
 import remarkFrontmatter from 'remark-frontmatter';
 import { readMdxTextContent, replaceMdxText } from './mdx-text.js';
+import { setLiteralAttribute } from './jsx-attributes.js';
 import { anchorMarkdownObjects, locateMarkdownBlock, readMarkdownText, replaceMarkdownText } from './markdown-text.js';
 import {
   appendSource,
@@ -714,7 +715,37 @@ export async function saveSlideText(
   });
 }
 
-export type NewObjectKind = 'text' | 'rectangle' | 'ellipse' | 'image';
+/**
+ * Set or remove one literal attribute (a component prop such as `head="both"`)
+ * on an MDX object, without rewriting the rest of the source. `value: null`
+ * removes the attribute. Expressions and spread props are refused.
+ */
+export async function saveObjectAttribute(
+  projectRoot: string,
+  input: { id: string; objectId: string; revision: string; name: string; value: string | null },
+): Promise<Project> {
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    const slide = snapshot.slides.get(input.id);
+    if (!slide || slide.projectSlide.revision !== input.revision) throw new RevisionConflictError();
+    const sourceFile = slide.sourceFile;
+    if (sourceFile.format !== 'mdx') throw new ProjectStoreError('Only MDX objects have attributes.');
+    let updated = editSource(() => setLiteralAttribute(sourceFile.text, input.objectId, input.name, input.value));
+    if (updated === sourceFile.text) return snapshot.project;
+    if (snapshot.storageFormat === 'single-mdx') {
+      updated = ensureSlideMarker(updated, slide.projectSlide.id, manifestSlideSettings(slide.manifestSlide));
+    }
+    await writeSlideSource(snapshot, slide, updated, encodeSource(sourceFile, updated), input.revision);
+    return readProject(snapshot.root);
+  });
+}
+
+export const NEW_OBJECT_KINDS = ['text', 'rectangle', 'ellipse', 'image', 'line', 'arrow'] as const;
+export type NewObjectKind = typeof NEW_OBJECT_KINDS[number];
+
+export function isNewObjectKind(value: unknown): value is NewObjectKind {
+  return typeof value === 'string' && (NEW_OBJECT_KINDS as readonly string[]).includes(value);
+}
 
 export interface InsertObjectInput {
   id: string;
@@ -758,7 +789,7 @@ export async function insertSlideObject(
         snippet = prepared.rename(objectId);
       } else snippet = prepared.text;
     } else {
-      const base = input.kind === 'text' ? 'text' : input.kind === 'image' ? 'image' : 'shape';
+      const base = input.kind === 'text' || input.kind === 'image' || input.kind === 'line' || input.kind === 'arrow' ? input.kind : 'shape';
       objectId = uniqueObjectId(base, taken);
       snippet = objectSnippet(input, objectId, slide.projectSlide.assetRoot ?? 'slides');
     }
@@ -788,6 +819,8 @@ function objectSnippet(input: InsertObjectInput, id: string, assetRoot: 'project
     case 'text': return `<Text id="${id}">Text</Text>`;
     case 'rectangle': return `<Shape id="${id}" />`;
     case 'ellipse': return `<Shape id="${id}" shape="ellipse" />`;
+    case 'line': return `<Line id="${id}" />`;
+    case 'arrow': return `<Arrow id="${id}" />`;
     case 'image': {
       if (typeof input.asset !== 'string' || !ASSET_PATH.test(input.asset)) {
         throw new ProjectStoreError('Choose an image stored under public/assets/.');

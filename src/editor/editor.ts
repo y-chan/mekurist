@@ -13,6 +13,20 @@ import { attachCanvasPan } from './canvas-pan';
 import { createContextMenu, type ContextMenuEntry } from './context-menu';
 import { insertRichText, mountRichText, readRichText } from './rich-text';
 import { snapBox, type SnapResult } from './snapping';
+import { lineEndpoints, moveLineEndpoint, resizeLineBox, type LineBox, type LineEnd } from './line-geometry';
+import {
+	DEFAULT_LINE_DASH,
+	DEFAULT_LINE_HEAD,
+	DEFAULT_LINE_WIDTH,
+	isLineComponent,
+	isLineDash,
+	isLineHead,
+	lineBoxHeight,
+	LINE_STYLE_PROPERTY,
+	LINE_WIDTH_PROPERTY,
+	parseLineWidth,
+	type LineHead,
+} from '../../packages/sdk/line';
 
 type SlideState = {
 	slide: Slide;
@@ -35,7 +49,7 @@ type SlideState = {
 type Box = { x: number; y: number; width: number; height: number };
 type DragState = {
 	slide: SlideState;
-	mode: 'move' | 'resize';
+	mode: 'move' | 'resize' | 'endpoint';
 	pointerId: number;
 	objectId: string;
 	startX: number;
@@ -49,6 +63,8 @@ type DragState = {
 	group: { id: string; box: Box; position: { x: number; y: number } }[];
 	/** Images keep their aspect ratio unless Shift is held. */
 	keepAspect: boolean;
+	/** The line endpoint being dragged and the line's box when the drag started. */
+	line?: { end: LineEnd; box: LineBox; point: { x: number; y: number } };
 };
 type TextEditSession = {
 	slideId: string;
@@ -128,6 +144,8 @@ const objectButtons = new Map<string, HTMLButtonElement>();
 const slideStates = new Map<string, SlideState>();
 const thumbnailHtml = new Map<string, string>();
 const canvasObjectSelector = '[data-object-id], [data-text-target]';
+const lineSelector = '[data-mekurist-component="Line"][data-object-id], [data-mekurist-component="Arrow"][data-object-id]';
+const isLineElement = (element: Element | null | undefined): element is HTMLElement => Boolean(element?.matches(lineSelector));
 const textObjectSelector = '[data-object-id][data-editable-text], [data-text-target]';
 const canvasObjectId = (element: HTMLElement | null | undefined) => element?.dataset.objectId ?? element?.dataset.textTarget;
 
@@ -819,6 +837,18 @@ function measureElement(element: HTMLElement): Box {
 	};
 }
 
+/** A line's box in canvas coordinates: from the layout, or measured when the layout has no geometry yet. */
+function lineBox(element: HTMLElement, objectId: string): LineBox {
+	const spec = currentLayout()?.objects[objectId];
+	const width = spec?.size?.width ?? element.offsetWidth;
+	const height = spec?.size?.height ?? element.offsetHeight;
+	const rotation = spec?.rotation ?? 0;
+	if (spec?.position) return { x: spec.position.x, y: spec.position.y, width, height, rotation };
+	// A rotated element's bounding box has the same center as the element.
+	const measured = measureElement(element);
+	return { x: measured.x + (measured.width - width) / 2, y: measured.y + (measured.height - height) / 2, width, height, rotation };
+}
+
 function objectLayout(objectId = selectedObjectId): LayoutObject {
 	const layout = currentLayout();
 	if (!layout) return {};
@@ -1059,6 +1089,12 @@ function onCanvasPointerDown(event: PointerEvent) {
 		beginPointerAction(event, 'resize', selectedObjectId);
 		return;
 	}
+	const lineHandle = target.closest<HTMLElement>('[data-editor-line-handle]');
+	if (lineHandle) {
+		if (!selectedObjectId || isLocked(selectedMovableId())) return;
+		beginPointerAction(event, 'endpoint', selectedObjectId, lineHandle.dataset.editorLineHandle as LineEnd);
+		return;
+	}
 	// Locked objects ignore clicks; the stage starts a marquee instead.
 	if (lockedTarget(target)) return;
 	const object = target.closest<HTMLElement>(canvasObjectSelector);
@@ -1098,11 +1134,12 @@ function onCanvasPointerDown(event: PointerEvent) {
 	else event.preventDefault();
 }
 
-function beginPointerAction(event: PointerEvent, mode: DragState['mode'], objectId: string) {
+function beginPointerAction(event: PointerEvent, mode: DragState['mode'], objectId: string, lineEnd?: LineEnd) {
 	const state = currentState();
 	const element = selectedElement();
 	const canvas = element?.closest<HTMLElement>('.slide-canvas');
 	if (!state || !element || !canvas || isLocked(objectId)) return;
+	if (mode === 'endpoint' && (!lineEnd || !isLineElement(element))) return;
 	event.preventDefault();
 	window.clearTimeout(state.saveTimer);
 	const canvasBox = measureElement(element);
@@ -1135,6 +1172,10 @@ function beginPointerAction(event: PointerEvent, mode: DragState['mode'], object
 		group,
 		keepAspect: element.matches('img, video'),
 	};
+	if (mode === 'endpoint' && lineEnd) {
+		const box = lineBox(element, objectId);
+		drag.line = { end: lineEnd, box, point: lineEndpoints(box)[lineEnd] };
+	}
 	window.addEventListener('pointermove', onPointerMove);
 	window.addEventListener('pointerup', onPointerUp);
 	window.addEventListener('pointercancel', onPointerUp);
@@ -1176,6 +1217,12 @@ function onPointerMove(event: PointerEvent) {
 			objectLayout(member.id).position = { x: Math.round(member.position.x + moveX), y: Math.round(member.position.y + moveY) };
 		}
 		showSnapGuides(drag.canvas, snapped, scale);
+	} else if (drag.mode === 'endpoint' && drag.line) {
+		const point = { x: drag.line.point.x + dx, y: drag.line.point.y + dy };
+		const next = moveLineEndpoint(drag.line.box, drag.line.end, point, { snap: event.shiftKey });
+		spec.position = { x: next.x, y: next.y };
+		spec.size = { width: next.width, height: next.height };
+		spec.rotation = next.rotation;
 	} else {
 		let width = Math.max(24, Math.round(drag.box.width + dx));
 		let height = Math.max(24, Math.round(drag.box.height + dy));
@@ -1192,7 +1239,7 @@ function onPointerMove(event: PointerEvent) {
 function onPointerUp(event: PointerEvent) {
 	if (!drag || event.pointerId !== drag.pointerId) return;
 	const { slide, mode, started } = drag;
-	if (started) window.setTimeout(() => commitLayoutHistory(slide, mode === 'resize' ? 'Resize' : 'Move'));
+	if (started) window.setTimeout(() => commitLayoutHistory(slide, mode === 'resize' ? 'Resize' : mode === 'endpoint' ? 'Move endpoint' : 'Move'));
 	drag.canvas.querySelectorAll('.editor-snap-guide').forEach((guide) => guide.remove());
 	drag = null;
 	document.body.classList.remove('is-dragging-canvas');
@@ -1397,8 +1444,10 @@ function updateSelectionInspector() {
 	$('#layout-fields').hidden = !selected.dataset.objectId;
 	$('#free-layout-fields').hidden = Boolean(selected.dataset.markdownPlacement);
 	$('#position-label').textContent = selected.dataset.markdownPlacement ? 'Offset' : 'Position';
-	$('#object-kind').textContent = selected.dataset.textKind === 'tableCell' ? 'CELL' : selected.tagName === 'IMG' ? 'IMAGE' : isText ? 'TEXT' : 'OBJECT';
-	$('#object-symbol').textContent = selected.tagName === 'IMG' ? '▧' : 'T';
+	const isLine = selected.matches(lineSelector);
+	$('#object-kind').textContent = selected.dataset.textKind === 'tableCell' ? 'CELL' : selected.tagName === 'IMG' ? 'IMAGE' : isText ? 'TEXT'
+		: isLine ? (selected.dataset.mekuristComponent ?? 'Line').toUpperCase() : 'OBJECT';
+	$('#object-symbol').textContent = selected.tagName === 'IMG' ? '▧' : isLine ? '╱' : 'T';
 	setInputValue('#position-x', spec.position?.x ?? (selected.dataset.markdownPlacement ? 0 : Math.round(box.x)));
 	setInputValue('#position-y', spec.position?.y ?? (selected.dataset.markdownPlacement ? 0 : Math.round(box.y)));
 	setInputValue('#size-width', spec.size?.width ?? Math.round(box.width));
@@ -1433,6 +1482,8 @@ function updateArrangementInspector(ids: string[]) {
 
 const textStyleFields = $('#text-style-fields');
 const appearanceFields = $('#appearance-fields');
+const lineStyleFields = $('#line-style-fields');
+const boxAppearanceFields = $('#box-appearance-fields');
 const fontFamilySelect = $<HTMLSelectElement>('#style-font-family');
 const fontWeightSelect = $<HTMLSelectElement>('#style-font-weight');
 const SHADOW = '0 12px 32px rgba(15, 23, 42, 0.22)';
@@ -1546,16 +1597,23 @@ function distributeSelection(axis: 'horizontal' | 'vertical') {
 function updateStyleInspector() {
 	const element = movableElement();
 	const id = element?.dataset.objectId;
-	textStyleFields.hidden = appearanceFields.hidden = !element || !id;
+	textStyleFields.hidden = appearanceFields.hidden = lineStyleFields.hidden = !element || !id;
 	if (!element || !id) return;
 	const style = currentLayout()?.objects[id]?.style;
 	const computed = getComputedStyle(element);
-	const isMedia = element.matches('img, video, audio, [data-mekurist-component="Shape"]');
+	const isLine = element.matches(lineSelector);
+	const isMedia = isLine || element.matches('img, video, audio, [data-mekurist-component="Shape"]');
 	textStyleFields.hidden = isMedia;
+	lineStyleFields.hidden = !isLine;
+	// A line has no box to fill, border or shadow; it keeps opacity and stacking order.
+	boxAppearanceFields.hidden = isLine;
+	$('#style-shadow').hidden = isLine;
 	for (const control of [...textStyleFields.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input, select, button'),
-		...appearanceFields.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button')]) {
+		...appearanceFields.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button'),
+		...lineStyleFields.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button')]) {
 		control.disabled = Boolean(textEdit || currentState()?.conflict);
 	}
+	if (isLine) updateLineInspector(element, style, computed);
 
 	const family = styleValue(style, 'fontFamily');
 	let custom = fontFamilySelect.querySelector<HTMLOptionElement>('option[data-custom]');
@@ -1640,6 +1698,94 @@ function ensureBorder(changes: Record<string, string | number | undefined>) {
 	const computed = getComputedStyle(element);
 	const hasBorder = computed.borderTopStyle !== 'none' && parseFloat(computed.borderTopWidth) > 0;
 	return hasBorder ? changes : { borderStyle: 'solid', borderWidth: 2, ...changes };
+}
+
+function lineWidthOf(element: HTMLElement): number {
+	const style = currentLayout()?.objects[element.dataset.objectId ?? '']?.style;
+	return parseLineWidth(styleValue(style, LINE_WIDTH_PROPERTY)) ??
+		parseLineWidth(getComputedStyle(element).getPropertyValue(LINE_WIDTH_PROPERTY)) ?? DEFAULT_LINE_WIDTH;
+}
+
+function lineDashOf(element: HTMLElement): string {
+	const style = currentLayout()?.objects[element.dataset.objectId ?? '']?.style;
+	const value = styleValue(style, LINE_STYLE_PROPERTY) ?? getComputedStyle(element).getPropertyValue(LINE_STYLE_PROPERTY).trim();
+	return isLineDash(value) ? value : DEFAULT_LINE_DASH;
+}
+
+function updateLineInspector(element: HTMLElement, style: LayoutObject['style'], computed: CSSStyleDeclaration) {
+	const color = colorToHex(String(styleValue(style, 'color') ?? computed.color)) ?? '#000000';
+	setFieldValue('line-color', color);
+	$('#line-color-value').textContent = color;
+	setFieldValue('line-width', lineWidthOf(element));
+	const dash = lineDashOf(element);
+	for (const button of lineStyleFields.querySelectorAll<HTMLElement>('[data-line-dash-option]')) setPressed(button, button.dataset.lineDashOption === dash);
+	// Arrowheads are a prop in the slide source, so they change one object at a time.
+	for (const button of lineStyleFields.querySelectorAll<HTMLButtonElement>('[data-line-head-option]')) {
+		setPressed(button, button.dataset.lineHeadOption === element.dataset.lineHead);
+		if (selectionIds().length > 1 || slideMutation) button.disabled = true;
+	}
+}
+
+/** Set the stroke width of the selected lines and fit their boxes to the arrowheads. */
+function setLineWidth(value: number) {
+	if (!currentLayout() || textEdit || currentState()?.conflict) return;
+	const width = Math.min(64, Math.max(1, Math.round(value * 2) / 2));
+	let changed = false;
+	for (const id of selectionIds()) {
+		const element = movableById(id);
+		if (!isLineElement(element)) continue;
+		const previous = lineWidthOf(element);
+		const box = lineBox(element, id);
+		const spec = objectLayout(id);
+		spec.style = { ...(spec.style ?? {}), [LINE_WIDTH_PROPERTY]: width };
+		// Grow the box to hold the arrowheads; shrink it only while it has the automatic height.
+		const height = lineBoxHeight(width);
+		if (height !== box.height && (height > box.height || box.height === lineBoxHeight(previous))) {
+			const next = resizeLineBox(box, height);
+			spec.position = { x: next.x, y: next.y };
+			spec.size = { width: next.width, height: next.height };
+		}
+		changed = true;
+	}
+	if (changed) markLayoutChanged();
+}
+
+function setLineDash(dash: string) {
+	if (!isLineDash(dash)) return;
+	setObjectStyle({ [LINE_STYLE_PROPERTY]: dash === DEFAULT_LINE_DASH ? undefined : dash });
+	// A dash written in the MDX source still applies once the override is gone.
+	const element = movableElement();
+	if (dash === DEFAULT_LINE_DASH && isLineElement(element) && lineDashOf(element) !== dash) setObjectStyle({ [LINE_STYLE_PROPERTY]: dash });
+}
+
+/** Write the arrowheads as the `head` prop of the selected line, leaving it out when it is the component's default. */
+async function setLineHead(head: LineHead) {
+	const element = movableElement();
+	const id = selectedMovableId();
+	const component = element?.dataset.mekuristComponent;
+	if (!id || !isLineElement(element) || !isLineComponent(component) || element.dataset.lineHead === head || textEdit) return;
+	const value = head === DEFAULT_LINE_HEAD[component] ? null : head;
+	const result = await mutateSlideSource('Could not change the arrowheads.', (state) => jsonRequest('api/object-attributes', 'PUT', {
+		id: state.slide.id, revision: state.revision, objectId: id, name: 'head', value,
+	}), 'Change arrowheads');
+	if (result && movableById(id)) selectCanvasObject(id);
+}
+
+function bindLineControls() {
+	$<HTMLInputElement>('#line-color').addEventListener('input', (event) => setObjectStyle({ color: (event.target as HTMLInputElement).value }));
+	$<HTMLInputElement>('#line-width').addEventListener('input', (event) => {
+		const value = (event.target as HTMLInputElement).valueAsNumber;
+		if (Number.isFinite(value) && value > 0) setLineWidth(value);
+	});
+	for (const button of lineStyleFields.querySelectorAll<HTMLButtonElement>('[data-line-dash-option]')) {
+		button.addEventListener('click', () => setLineDash(button.dataset.lineDashOption ?? ''));
+	}
+	for (const button of lineStyleFields.querySelectorAll<HTMLButtonElement>('[data-line-head-option]')) {
+		button.addEventListener('click', () => {
+			const head = button.dataset.lineHeadOption;
+			if (isLineHead(head)) void setLineHead(head);
+		});
+	}
 }
 
 function arrangeSelected(order: 'front' | 'forward' | 'backward' | 'back') {
@@ -1776,6 +1922,7 @@ function bindStyleControls() {
 	$('#group-objects').addEventListener('click', groupSelection);
 	$('#ungroup-objects').addEventListener('click', ungroupSelection);
 	$('#lock-objects').addEventListener('click', () => setSelectionLocked(!selectionCommands(selectionIds()).unlock));
+	bindLineControls();
 }
 
 function updateTextEditHint(selected = selectedElement()) {
@@ -1982,6 +2129,7 @@ async function saveText() {
 }
 
 function readableObjectName(element: HTMLElement) {
+	if (isLineElement(element) && !element.getAttribute('aria-label')) return element.dataset.mekuristComponent ?? 'Line';
 	const text = (element.getAttribute('aria-label') || element.textContent || '').replace(/\s+/g, ' ').trim();
 	return text || (element.tagName === 'IMG' ? 'Image' : 'Text object');
 }
@@ -2036,7 +2184,9 @@ function updateSelectionOverlay() {
 	if (!overlay) {
 		overlay = document.createElement('div');
 		overlay.className = 'editor-selection-overlay';
-		overlay.innerHTML = '<span class="selection-tag"></span><span class="selection-lock" role="img" aria-label="Locked" title="Locked"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" /></svg></span><button class="editor-resize-handle" type="button" data-editor-resize-handle aria-label="Resize selected object" title="Resize selected object"></button><button class="editor-table-move-handle" type="button" data-editor-move-table aria-label="Move table" title="Move table">✥</button>';
+		overlay.innerHTML = '<span class="selection-tag"></span><span class="selection-lock" role="img" aria-label="Locked" title="Locked"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" /></svg></span><button class="editor-resize-handle" type="button" data-editor-resize-handle aria-label="Resize selected object" title="Resize selected object"></button><button class="editor-table-move-handle" type="button" data-editor-move-table aria-label="Move table" title="Move table">✥</button>' +
+			'<button class="editor-line-handle" type="button" data-editor-line-handle="start" aria-label="Move the start point" title="Drag to move the start point. Hold Shift to snap the angle."></button>' +
+			'<button class="editor-line-handle" type="button" data-editor-line-handle="end" aria-label="Move the end point" title="Drag to move the end point. Hold Shift to snap the angle."></button>';
 		canvas.append(overlay);
 	}
 	const box = measureElement(selected);
@@ -2048,7 +2198,19 @@ function updateSelectionOverlay() {
 	const locked = isLocked(selectedMovableId());
 	overlay.classList.toggle('is-locked', locked);
 	overlay.querySelector<HTMLElement>('.selection-lock')!.hidden = !locked;
-	overlay.querySelector<HTMLElement>('[data-editor-resize-handle]')!.hidden = !selected.dataset.objectId || Boolean(selected.dataset.markdownPlacement) || selectionIds().length > 1 || locked;
+	const line = isLineElement(selected) && selectionIds().length === 1 && !locked ? lineEndpoints(lineBox(selected, selectedObjectId)) : undefined;
+	overlay.classList.toggle('is-line', isLineElement(selected));
+	overlay.style.setProperty('--line-handle-size', `${12 / (activeScale() || 1)}px`);
+	for (const handle of overlay.querySelectorAll<HTMLElement>('[data-editor-line-handle]')) {
+		const point = line?.[handle.dataset.editorLineHandle as LineEnd];
+		handle.hidden = !point || Boolean(textEdit);
+		if (point) {
+			handle.style.left = `${point.x - box.x}px`;
+			handle.style.top = `${point.y - box.y}px`;
+		}
+	}
+	overlay.querySelector<HTMLElement>('[data-editor-resize-handle]')!.hidden = !selected.dataset.objectId || Boolean(selected.dataset.markdownPlacement) ||
+		selectionIds().length > 1 || locked || isLineElement(selected);
 	overlay.querySelector<HTMLElement>('[data-editor-move-table]')!.hidden = !selectedMarkdownTable() || Boolean(textEdit) || locked;
 }
 
@@ -2119,7 +2281,7 @@ async function insertEditorSlide(mode: 'add' | 'duplicate') {
 }
 
 type ObjectRequest = {
-	kind?: 'text' | 'rectangle' | 'ellipse' | 'image';
+	kind?: 'text' | 'rectangle' | 'ellipse' | 'image' | 'line' | 'arrow';
 	snippet?: string;
 	asset?: string;
 	alt?: string;
@@ -2195,6 +2357,17 @@ function jsonRequest(path: string, method: string, body: unknown) {
 function defaultObjectLayout(kind: ObjectRequest['kind']): LayoutObject {
 	const width = project?.width ?? 1920;
 	const height = project?.height ?? 1080;
+	if (kind === 'line' || kind === 'arrow') {
+		// A horizontal line a quarter of the slide long, with a stroke of 4px on a 1920px slide.
+		const stroke = Math.max(2, Math.round(width / 480));
+		const size = { width: Math.round(width / 4), height: lineBoxHeight(stroke) };
+		const offset = (insertCount++ % 6) * Math.round(width / 64);
+		return {
+			position: { x: Math.round((width - size.width) / 2) + offset, y: Math.round((height - size.height) / 2) + offset },
+			size,
+			style: { color: '#36597d', [LINE_WIDTH_PROPERTY]: stroke },
+		};
+	}
 	const size = kind === 'text' ? { width: Math.round(width * 0.45), height: Math.round(height * 0.12) }
 		: { width: Math.round(width * 0.28), height: Math.round(height * 0.3) };
 	const offset = (insertCount++ % 6) * Math.round(width / 64);
@@ -3293,7 +3466,7 @@ function openEditorContextMenu(event: MouseEvent) {
 	}
 
 	if (stageArea.contains(target) && currentSlide() && !slideFrame.hidden) {
-		const handle = target.closest('[data-editor-resize-handle], [data-editor-move-table]');
+		const handle = target.closest('[data-editor-resize-handle], [data-editor-line-handle], [data-editor-move-table]');
 		const object = handle
 			? (handle.matches('[data-editor-move-table]') ? selectedMarkdownTable() : selectedElement())
 			: viewport.contains(target) ? target.closest<HTMLElement>(canvasObjectSelector) : null;
@@ -3331,7 +3504,7 @@ stageArea.addEventListener('pointerdown', (event) => {
 		return;
 	}
 	if (target?.closest('.tool-strip')) return;
-	if (!target?.closest(`${canvasObjectSelector}, [data-editor-resize-handle], [data-editor-move-table]`) || lockedTarget(target)) {
+	if (!target?.closest(`${canvasObjectSelector}, [data-editor-resize-handle], [data-editor-line-handle], [data-editor-move-table]`) || lockedTarget(target)) {
 		const additive = event.shiftKey || event.metaKey || event.ctrlKey;
 		if (!additive) selectCanvasObject('');
 		beginMarquee(event, additive);
@@ -3391,7 +3564,7 @@ stageArea.addEventListener('click', (event) => {
 	textEdit.outsidePointerDown = undefined;
 	if (!start || textEdit.input?.contains(target) || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
 	const object = lockedTarget(target) ? null : target.closest<HTMLElement>(canvasObjectSelector);
-	const id = canvasObjectId(object) ?? (target.closest('[data-editor-resize-handle]') ? selectedObjectId : '');
+	const id = canvasObjectId(object) ?? (target.closest('[data-editor-resize-handle], [data-editor-line-handle]') ? selectedObjectId : '');
 	event.preventDefault();
 	finishTextEditThen(() => selectCanvasObject(id));
 });
@@ -3425,7 +3598,7 @@ for (const button of toolButtons) {
 	button.addEventListener('click', () => {
 		const kind = button.dataset.insert;
 		if (kind === 'image') imageInput.click();
-		else if (kind === 'text' || kind === 'rectangle' || kind === 'ellipse') insertStandardObject(kind);
+		else if (kind === 'text' || kind === 'rectangle' || kind === 'ellipse' || kind === 'line' || kind === 'arrow') insertStandardObject(kind);
 	});
 }
 imageInput.addEventListener('change', () => {
@@ -3606,7 +3779,7 @@ window.addEventListener('keydown', (event) => {
 			selectObjects(all);
 			return;
 		}
-		if ((key === 'b' || key === 'i' || key === 'u') && selectedMovableId() && !movableElement()?.matches('img, [data-mekurist-component="Shape"]')) {
+		if ((key === 'b' || key === 'i' || key === 'u') && selectedMovableId() && !movableElement()?.matches(`img, [data-mekurist-component="Shape"], ${lineSelector}`)) {
 			event.preventDefault();
 			if (key === 'b') toggleBold();
 			else if (key === 'i') toggleItalic();
@@ -3626,7 +3799,7 @@ window.addEventListener('keydown', (event) => {
 		return;
 	}
 	if (!modifier && !event.altKey && !inSlideList && !inObjectList && currentSlide() && !slideMutation) {
-		const tool = ({ t: 'text', r: 'rectangle', o: 'ellipse' } as const)[event.key.toLowerCase() as 't' | 'r' | 'o'];
+		const tool = ({ t: 'text', r: 'rectangle', o: 'ellipse', l: 'line', a: 'arrow' } as const)[event.key.toLowerCase() as 't' | 'r' | 'o' | 'l' | 'a'];
 		if (tool) {
 			event.preventDefault();
 			insertStandardObject(tool);

@@ -7,6 +7,7 @@ import {
   deleteSlideObjects,
   duplicateSlide,
   insertSlideObject,
+  isNewObjectKind,
   moveSlide,
   ProjectStoreError,
   readProject,
@@ -18,6 +19,7 @@ import {
   restoreSlideContent,
   saveImageAsset,
   saveLayout,
+  saveObjectAttribute,
   savePresentationSettings,
   saveSlideSettings,
   saveSlideText,
@@ -114,7 +116,7 @@ async function handleRequest(
   const apiRoot = `${context.basePrefix}/api`;
   if (!url.pathname.startsWith(`${apiRoot}/`)) return next();
   const route = url.pathname.slice(apiRoot.length);
-  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text', '/transition', '/objects', '/slide-content', '/assets', '/slide-settings', '/presentation', '/canvas'].includes(route)) return next();
+  if (!['/project', '/layout', '/slides', '/duplicate', '/render', '/text', '/transition', '/objects', '/object-attributes', '/slide-content', '/assets', '/slide-settings', '/presentation', '/canvas'].includes(route)) return next();
 
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -280,7 +282,7 @@ async function handleRequest(
       if (request.method !== 'POST') return methodNotAllowed(response, 'GET, POST, DELETE');
       const body = await readJsonBody(request);
       if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string' ||
-          (body.kind !== undefined && typeof body.kind !== 'string') ||
+          (body.kind !== undefined && !isNewObjectKind(body.kind)) ||
           (body.snippet !== undefined && typeof body.snippet !== 'string') ||
           (body.asset !== undefined && typeof body.asset !== 'string') ||
           (body.alt !== undefined && typeof body.alt !== 'string')) {
@@ -289,11 +291,28 @@ async function handleRequest(
       return sendJson(response, 201, await insertSlideObject(context.root, {
         id: body.id,
         revision: body.revision,
-        ...(body.kind !== undefined ? { kind: body.kind as never } : {}),
+        ...(body.kind !== undefined ? { kind: body.kind } : {}),
         ...(body.snippet !== undefined ? { snippet: body.snippet } : {}),
         ...(body.asset !== undefined ? { asset: body.asset } : {}),
         ...(body.alt !== undefined ? { alt: body.alt } : {}),
         ...(body.layout !== undefined ? { layout: body.layout } : {}),
+      }));
+    }
+
+    if (route === '/object-attributes') {
+      if (request.method !== 'PUT') return methodNotAllowed(response, 'PUT');
+      const body = await readJsonBody(request);
+      if (!isRecord(body) || typeof body.id !== 'string' || typeof body.revision !== 'string' ||
+          typeof body.objectId !== 'string' || !body.objectId || typeof body.name !== 'string' ||
+          (typeof body.value !== 'string' && body.value !== null)) {
+        return sendJson(response, 400, { error: 'Expected { id, revision, objectId, name, value } with a string or null value.' });
+      }
+      return sendJson(response, 200, await saveObjectAttribute(context.root, {
+        id: body.id,
+        revision: body.revision,
+        objectId: body.objectId,
+        name: body.name,
+        value: body.value,
       }));
     }
 
