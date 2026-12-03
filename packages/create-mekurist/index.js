@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Creates a Mekurist presentation project: `pnpm create mekurist [directory]`.
-import { cp, mkdir, readdir, readFile, rename, rmdir, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
@@ -41,23 +41,6 @@ async function isEmptyDirectory(directory) {
 	}
 }
 
-/**
- * Skills live in `.agents/skills`, where Codex and other agents look for them. Claude Code reads
- * `.claude/skills` only, so link it to the same folder. Where links are not allowed, such as Windows
- * without Developer Mode, AGENTS.md still points every agent to the skill files.
- */
-async function linkClaudeSkills(target) {
-	const claudeDirectory = path.join(target, '.claude');
-	await mkdir(claudeDirectory, { recursive: true });
-	try {
-		await symlink(path.join('..', '.agents', 'skills'), path.join(claudeDirectory, 'skills'), 'dir');
-		return true;
-	} catch {
-		await rmdir(claudeDirectory);
-		return false;
-	}
-}
-
 async function main() {
 	const args = process.argv.slice(2);
 	if (args.includes('--help') || args.includes('-h')) {
@@ -76,7 +59,6 @@ async function main() {
 	await cp(templateDir, target, { recursive: true });
 	// npm leaves `.gitignore` out of published packages, so the template keeps it as `_gitignore`.
 	await rename(path.join(target, '_gitignore'), path.join(target, '.gitignore'));
-	const linkedClaudeSkills = await linkClaudeSkills(target);
 
 	const manifestPath = path.join(target, 'package.json');
 	const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
@@ -92,7 +74,6 @@ async function main() {
 	console.log(`  ${manager} install`);
 	console.log(`  ${run} dev      # open the editor`);
 	console.log(`  ${run} build    # write the presentation to dist/\n`);
-	if (!linkedClaudeSkills) console.log('Could not link .claude/skills to .agents/skills; Claude Code finds the skills through AGENTS.md instead.\n');
 }
 
 await main();

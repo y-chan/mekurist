@@ -9,7 +9,7 @@ This project is a slide deck made with Mekurist. `presentation.mdx` holds every 
 
 `pnpm dev` opens the editor, which follows edits made on disk; when an agent starts it, run it in the background and stop it afterwards. `pnpm build` writes the presentation to `dist/`.
 
-Read the matching skill before using these features:
+Before using these features, read the matching skill file:
 
 | Skill | Covers |
 | --- | --- |

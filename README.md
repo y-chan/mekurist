@@ -20,7 +20,7 @@ pnpm install
 pnpm dev
 ```
 
-`pnpm build` writes only the presentation to `dist/`; the editor and its write API exist only on the development server. A project contains `presentation.mdx`, `mekurist.config.ts`, `public/` and a `vite.config.ts` that adds the `mekurist()` plugin from `mekurist/vite`. For AI agents it adds `AGENTS.md`, which asks for short slide-style writing, and skills in `.agents/skills/` for slide settings, positioned objects and plugins; `.claude/skills` links to the same folder for Claude Code.
+`pnpm build` writes only the presentation to `dist/`; the editor and its write API exist only on the development server. A project contains `presentation.mdx`, `mekurist.config.ts`, `public/` and a `vite.config.ts` that adds the `mekurist()` plugin from `mekurist/vite`. For AI agents it adds `AGENTS.md`, which asks for short slide-style writing, and skills in `.agents/skills/` for slide settings, positioned objects and plugins. `AGENTS.md` lists each skill file, so agents that do not load `.agents/skills/` themselves, such as Claude Code, read the file when they need it.
 
 To work on Mekurist itself, run `pnpm install` and `pnpm dev` in this repository with pnpm 12. It opens the included sample deck.
 
