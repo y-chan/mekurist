@@ -54,3 +54,16 @@ Position and style live in `slides/<slide-id>.layout.json`, keyed by object ID, 
 - Images: `crop` is the visible region as fractions of the image, `{ "x": 0.25, "y": 0.2, "width": 0.5, "height": 0.5 }`, and needs a `size`.
 - `group` (shared ID such as `group-1`) and `locked: true` affect editing only.
 - Markdown blocks can have a layout entry too; their `position` is an offset from their place in the flow. Keep the `mekurist:object` comment the editor puts above such a block.
+
+## Placement
+
+People fine-tune positions in the editor, so rough numbers are fine. What matters is that an object you add or move stays inside the slide and does not cover other content. Work it out before writing the layout file:
+
+- Slide: `width` × `height` from the frontmatter. Keep objects inside the content area, which matches the slide's text padding: 88 px from the left and right edges, 72 px from the top and bottom.
+- Heading: with the default theme a one-line `#` heading fills the top 180 px, and each extra line adds about 70 px. Start other objects below it.
+- Images: read the image's pixel size first. Fit it in the box you chose with `scale = min(boxWidth / imageWidth, boxHeight / imageHeight)`, set `size` to the image size times `scale` so it keeps its aspect ratio, and center it in the box.
+- Text: height ≈ lines × font size × 1.35 (the default font size is 28 px). A line holds about width ÷ (font size × 0.55) English characters or width ÷ font size Japanese characters. Make the box a little larger than the estimate.
+- Side by side: two columns of (`width` − 176 − gap) ÷ 2 each, with a gap of about 48 px.
+- Check that `x + width` and `y + height` stay within the content area and that boxes do not overlap, unless overlapping is the point.
+
+Objects a person placed partly outside the slide or on top of each other may be intentional. Leave them where they are unless asked to change them.
