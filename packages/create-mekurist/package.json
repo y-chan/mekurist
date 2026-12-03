@@ -2,6 +2,7 @@
   "name": "create-mekurist",
   "version": "0.0.1",
   "description": "Create a Mekurist presentation project.",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "create-mekurist": "./index.js"
