@@ -43,6 +43,15 @@ The sample deck image at `public/assets/images/deck.webp` was generated with the
 
 - **Practical editor** expands slide management, insertion, styling, snapping, undo and redo, and theme, master and layout authoring.
 - **Extensibility** adds typed component props, local and package plugin configuration, hydration for interactive plugins and plugin authoring examples. The initial implementation focuses on the React registration path.
-- **Developer tools** add project creation, generated project instructions, and a full validation and render CLI. Future GUI content operations can build on the source-range editing path.
+- **Developer tools** add a full validation and render CLI. Project creation (`pnpm create mekurist`) and generated agent instructions (`AGENTS.md` and skills) are done. Future GUI content operations can build on the source-range editing path.
+- **Project lint** checks that the sources of a deck agree with each other, so mistakes made by hand or by an AI agent show up before someone notices them on a slide. Today only the shape of each layout file is validated. The lint adds cross-file checks:
+  - layout entries whose object ID no longer exists in the slide source, and layout files for slides that do not exist;
+  - object IDs used twice on one slide, or written as expressions instead of literals;
+  - MDX components that are neither standard nor registered in `mekurist.config.ts`;
+  - `Image` sources and the master logo pointing to files missing from `public/`;
+  - slide settings with unknown values, such as a misspelled `transition` or `layout`;
+  - layout fields that have no effect, such as `crop` without `size` or on an object that is not an image.
+
+  Objects partly or fully outside the slide are not reported, because people place them there on purpose. One check function in `packages/core` should report the findings with file and line in three places: the editor, as warnings next to the slide; `vite build`, as warnings that a project can turn into errors; and a command that people and agents can run without starting the editor. How that command is named and shipped is still open.
 - **Presentation and export** add presenter notes and views, timing, media, PDF and PNG export, and deployment examples.
 - **Polish** covers keyboard and assistive-technology workflows, visual regression coverage and larger decks.
