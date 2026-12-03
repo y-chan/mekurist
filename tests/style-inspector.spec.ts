@@ -42,7 +42,7 @@ test('changes text and appearance styles from the Inspector and saves them to th
   await expect(headline).toHaveCSS('font-style', 'normal');
   await expect.poll(async () => (await readLayout()).headline.style.fontStyle).toBeUndefined();
 
-  await page.getByRole('toolbar', { name: 'Insert' }).getByRole('button', { name: 'Rectangle' }).click();
+  await page.getByRole('group', { name: 'Insert' }).getByRole('button', { name: 'Rectangle' }).click();
   const shape = stage.locator('[data-object-id="shape"]');
   await expect(shape).toBeVisible();
   await expect(page.locator('#text-style-fields')).toBeHidden();

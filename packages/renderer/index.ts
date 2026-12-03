@@ -6,7 +6,15 @@ import * as jsxRuntime from 'react/jsx-runtime';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import { effectiveCrop, standardPlugin, type ComponentDefinition, type ImageCrop, type PluginDefinition } from '../sdk/index.js';
+import {
+	effectiveCrop,
+	standardPlugin,
+	verticalAlignContent,
+	type ComponentDefinition,
+	type ImageCrop,
+	type PluginDefinition,
+	type VerticalAlign,
+} from '../sdk/index.js';
 import { markMarkdownTargets } from '../core/markdown-text.js';
 import {
 	fillMasterTemplate,
@@ -27,6 +35,8 @@ export interface RenderObjectLayout {
 	zIndex?: number;
 	/** Visible region of an image as fractions of its natural size; see packages/sdk/crop.ts. */
 	crop?: ImageCrop;
+	/** Places the content at the top, middle or bottom of the box; see packages/sdk/vertical-align.ts. */
+	verticalAlign?: VerticalAlign;
 	style?: Record<string, string | number>;
 }
 
@@ -109,6 +119,8 @@ function getManagedStyle(id: string | undefined, layout: RenderSlide['layout'], 
 		style.transform = `rotate(${object.rotation}deg)`;
 	}
 	if (object?.zIndex !== undefined) style.zIndex = object.zIndex;
+	const alignContent = verticalAlignContent(object?.verticalAlign);
+	if (alignContent) style.alignContent = alignContent;
 	return style;
 }
 

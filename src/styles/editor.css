@@ -76,14 +76,16 @@ button { color: inherit; }
 
 .project-identity {
 	min-width: 150px;
-	max-width: min(50vw, 440px);
+	max-width: min(50vw, 560px);
+	align-self: stretch;
+	display: flex;
+	flex-direction: column;
 	padding-left: 25px;
 	border-left: 1px solid var(--ui-border);
 	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
 }
-.project-identity strong { font-size: var(--ui-font-size-xl); font-weight: 600; letter-spacing: -.15px; }
+/* The title takes the space above the tabs, which sit on the bar's bottom edge. */
+.project-identity strong { min-height: 0; flex: 1; display: block; overflow: hidden; font-size: var(--ui-font-size-2xl); font-weight: 600; line-height: 40px; letter-spacing: -.15px; text-overflow: ellipsis; }
 .app-actions { margin-left: auto; display: flex; align-items: center; gap: 15px; }
 
 .save-button {
@@ -139,16 +141,37 @@ button { color: inherit; }
 .present-button:hover { background: var(--ui-primary-hover); transform: translateY(-1px); }
 .present-button svg { width: 14px; height: 14px; fill: currentColor; stroke: none; }
 
-.work-switcher { height: 39px; flex: 0 0 39px; display: flex; align-items: stretch; gap: 3px; padding: 0 18px; border-bottom: 1px solid var(--ui-border); background: var(--ui-surface); }
-.work-tab { position: relative; display: inline-flex; align-items: center; gap: 7px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--ui-text-muted); font-size: var(--ui-font-size-md); font-weight: 600; cursor: pointer; }
+/* Work tabs and their command bars, under the app bar. */
+.work-bar { position: relative; z-index: 1; flex: 0 0 auto; min-width: 0; display: flex; align-items: center; padding-left: 12px; border-bottom: 1px solid var(--ui-border); background: var(--ui-surface); }
+.command-panel { min-width: 0; flex: 1; }
+/* The work tabs sit on the bottom edge of the app bar under the project title, like document tabs. */
+.work-tabs { height: 26px; flex: none; display: flex; align-items: stretch; gap: 2px; margin: 0 0 -1px -8px; }
+.work-tab { position: relative; display: inline-flex; align-items: center; padding: 0 8px; border: 0; border-bottom: 2px solid transparent; border-radius: var(--ui-radius-sm) var(--ui-radius-sm) 0 0; background: transparent; color: var(--ui-text-muted); font-size: var(--ui-font-size-md); font-weight: 600; cursor: pointer; }
 .work-tab:hover { color: var(--ui-text); background: var(--ui-surface-hover); }
 .work-tab[aria-selected='true'] { border-bottom-color: var(--ui-accent); color: var(--ui-accent-text); }
+.command-bar { height: 40px; display: flex; align-items: center; gap: 4px; padding: 0 12px 0 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: var(--ui-border-strong) transparent; }
+.command-group { flex: none; display: flex; align-items: center; gap: 1px; }
+.command-separator { flex: none; width: 1px; height: 20px; margin: 0 5px; background: var(--ui-border); }
+.command-button { height: 28px; flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--ui-radius-md); background: transparent; color: var(--ui-text-secondary); font-size: var(--ui-font-size-md); font-weight: 500; white-space: nowrap; cursor: pointer; }
+/* Commands show icons only; the label stays for assistive technology and the title shows it on hover. */
+.command-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.command-button svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.command-button .command-chevron { width: 9px; height: 9px; margin-left: -2px; color: var(--ui-text-faint); stroke-width: 1.4; }
+.command-button:hover:not(:disabled) { border-color: var(--ui-accent-border-soft); background: var(--ui-accent-subtle); color: var(--ui-accent-text); }
+.command-button[aria-pressed='true'], .command-button[aria-expanded='true'] { border-color: var(--ui-accent-border-soft); background: var(--ui-accent-soft); color: var(--ui-accent-text); }
+.command-button:disabled { cursor: default; opacity: .4; }
+.command-button:focus-visible, .rail-tab:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
+/* Slides and Objects switch at the top of the left rail. */
+.rail-switch { flex: none; display: flex; gap: 2px; margin: 10px 10px 0; padding: 2px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-md); background: var(--ui-surface-subtle); }
+.rail-tab { min-width: 0; height: 24px; flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 6px; border: 0; border-radius: var(--ui-radius-sm); background: transparent; color: var(--ui-text-muted); font-size: var(--ui-font-size-md); font-weight: 600; white-space: nowrap; cursor: pointer; }
+.rail-tab:hover { color: var(--ui-text); }
+.rail-tab[aria-selected='true'] { background: var(--ui-surface); color: var(--ui-accent-text); box-shadow: 0 0 0 1px var(--ui-border); }
 .tab-count { color: var(--ui-text-faint); font-family: var(--ui-font-mono); font-size: var(--ui-font-size-xs); font-weight: 400; }
 .work-tab:focus-visible, .zoom-control button:focus-visible, .object-list-item:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
 .workspace { min-height: 0; flex: 1; display: grid; grid-template-columns: 248px minmax(420px, 1fr) 286px; }
 .slide-rail, .inspector { min-height: 0; display: flex; flex-direction: column; background: var(--ui-surface); }
 .slide-rail { min-width: 0; border-right: 1px solid var(--ui-border); }
-.rail-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 14px 10px 0; }
+.rail-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 10px 10px 0; }
 .rail-tab-panel { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .rail-tab-panel:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
 .object-panel { overflow: hidden; }
@@ -338,6 +361,10 @@ button { color: inherit; }
 .style-row { padding: 0 17px; }
 .style-row + .style-row, .style-row + .field-grid, .field-grid + .style-row { margin-top: 9px; }
 .segmented-row { display: flex; gap: 9px; }
+/* Horizontal (4 buttons) and vertical (3 buttons) text alignment share a row with equal button widths. */
+.text-align-row .segmented { flex: 4; }
+.text-align-row #vertical-align-fields { flex: 3; }
+.text-align-row #vertical-align-fields[hidden] { display: none; }
 .style-select { width: 100%; height: 33px; padding: 0 8px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-sm); background: var(--ui-field); color: var(--ui-text-secondary); font-size: var(--ui-font-size-md); }
 .style-select:focus-visible { border-color: var(--ui-accent-border); outline: 2px solid var(--ui-focus-ring); outline-offset: 1px; }
 .segmented { min-width: 0; flex: 1; display: flex; overflow: hidden; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-sm); background: var(--ui-field); }
@@ -392,13 +419,6 @@ button { color: inherit; }
 .slide-transition-select:focus-visible { border-color: var(--ui-accent-border); outline: 2px solid var(--ui-focus-ring); outline-offset: 1px; }
 .slide-transition-control .slide-info-copy { margin: 8px 1px 0; }
 
-.tool-strip { position: absolute; z-index: 3; top: 14px; left: 14px; display: flex; flex-direction: column; gap: 2px; padding: 4px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-lg); background: var(--ui-surface); box-shadow: var(--ui-shadow-popover); }
-.tool-separator { height: 1px; margin: 3px 4px; background: var(--ui-border); }
-.tool-button { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border: 1px solid transparent; border-radius: var(--ui-radius-md); background: transparent; color: var(--ui-text-secondary); cursor: pointer; }
-.tool-button:hover:not(:disabled) { border-color: var(--ui-accent-border-soft); background: var(--ui-accent-subtle); color: var(--ui-accent-text); }
-.tool-button:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
-.tool-button:disabled { cursor: default; opacity: .4; }
-.tool-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .stage-area.is-file-over { box-shadow: inset 0 0 0 2px var(--ui-accent); }
 .editor-object { cursor: move; }
 .editor-object:hover { outline: 1px solid var(--ui-selection-hover); outline-offset: 2px; }
@@ -476,9 +496,12 @@ button { color: inherit; }
 .conflict-banner .keep-local { border-color: var(--ui-primary); background: var(--ui-primary); color: var(--ui-on-primary); }
 .conflict-banner .keep-local:hover { background: var(--ui-primary-hover); }
 
+/* The command bars scroll on narrow screens. */
 @media (max-width: 1100px) {
 	.workspace { grid-template-columns: 205px minmax(360px, 1fr) 255px; }
 	.rail-panel { padding-inline: 8px; }
+	.rail-switch { margin-inline: 8px; }
+	.command-bar { padding-inline: 8px; }
 	.app-bar { gap: 12px; padding-inline: 15px; }
 	.brand { width: 148px; }
 }
@@ -499,7 +522,7 @@ button { color: inherit; }
 	.inspector-header { padding-left: 37px; }
 	.inspector-header h2 { font-size: var(--ui-font-size-lg); }
 	.project-identity { padding-left: 12px; }
-	.project-identity strong { max-width: 110px; overflow: hidden; display: block; text-overflow: ellipsis; }
+	.project-identity strong { max-width: 110px; }
 	.app-actions { gap: 8px; }
 	.save-state { display: none; }
 	.present-button { padding: 0 9px; }
@@ -510,13 +533,17 @@ button { color: inherit; }
 	.brand { width: auto; font-size: 0; }
 	.brand-mark { width: 20px; }
 	.project-identity { max-width: 115px; min-width: 0; }
-	.project-identity strong { font-size: var(--ui-font-size-md); }
+	.project-identity strong { font-size: var(--ui-font-size-md); line-height: 31px; }
 	.theme-toggle { display: none; }
 	.save-button { padding: 8px 9px; }
 	.save-button span { display: none; }
-	.work-switcher { height: 36px; flex-basis: 36px; padding-inline: 8px; }
+	.command-bar { height: 36px; padding-inline: 6px; gap: 2px; }
+	.command-separator { margin: 0 2px; }
+	.rail-switch { flex-direction: column; margin: 6px 3px 0; }
+	.rail-tab { height: 22px; padding: 0 2px; font-size: var(--ui-font-size-xs); }
+	.rail-tab .tab-count { display: none; }
 	.workspace { grid-template-columns: 72px minmax(0, 1fr); }
-	.rail-panel { padding: 0 3px; }
+	.rail-panel { padding: 6px 3px 0; }
 	.slide-list { padding: 0 1px 8px; }
 	.slide-card { padding: 2px; margin-bottom: 7px; }
 	.slide-card-caption { padding-top: 4px; }

@@ -10,6 +10,7 @@ import { dropLoneGroups, groupMemberIds, nextGroupId } from '../../packages/core
 import { resolveTheme, slideLayouts, themePresets } from '../../packages/renderer/design';
 import type { InlineTextRun } from '../../packages/core/text-format';
 import { attachCanvasPan } from './canvas-pan';
+import { bindTablist, bindToolbar, formatShortcut } from './command-bar';
 import { createContextMenu, type ContextMenuEntry } from './context-menu';
 import { insertRichText, mountRichText, readRichText } from './rich-text';
 import { snapBox, type SnapResult } from './snapping';
@@ -53,6 +54,7 @@ import {
 	parseLineWidth,
 	type LineHead,
 } from '../../packages/sdk/line';
+import { verticalAlignContent, type VerticalAlign } from '../../packages/sdk/vertical-align';
 
 type SlideState = {
 	slide: Slide;
@@ -131,7 +133,6 @@ const $ = <T extends HTMLElement>(selector: string) => {
 
 const slideList = $('#slide-list');
 const addSlideButton = $<HTMLButtonElement>('#add-slide');
-const duplicateSlideButton = $<HTMLButtonElement>('#duplicate-slide');
 const slideFrame = $('#slide-frame');
 const viewport = $('#slide-viewport');
 const stageArea = $('#stage-area');
@@ -421,9 +422,9 @@ async function renderThumbnail(slide: Slide, preview: HTMLElement, target: HTMLE
 
 function updateSlideActions() {
 	addSlideButton.disabled = !project || slideMutation;
-	duplicateSlideButton.disabled = !currentState() || slideMutation;
 	for (const button of document.querySelectorAll<HTMLButtonElement>('[data-insert]')) button.disabled = !currentState() || slideMutation;
 	if (document.querySelector('#undo-button')) updateHistoryButtons();
+	updateCommandBars();
 }
 
 function updateSlideChrome() {
@@ -668,8 +669,7 @@ function ensureRenderStyle(node: Element) {
 function fitCanvas() {
 	if (!project) return;
 	const rect = stageArea.getBoundingClientRect();
-	// Leave room on both sides for the floating insert toolbar.
-	fitScale = Math.min((rect.width - 136) / project.width, (rect.height - 112) / project.height);
+	fitScale = Math.min((rect.width - 88) / project.width, (rect.height - 112) / project.height);
 	fitScale = Math.min(1, Math.max(0.08, fitScale));
 	renderCamera();
 }
@@ -923,6 +923,7 @@ function captureBaseStyles(canvas: HTMLElement, layout: Layout) {
 		if (spec?.size) ['width', 'height'].forEach((name) => probe.style.removeProperty(name));
 		if (spec?.rotation !== undefined) probe.style.removeProperty('transform');
 		if (spec?.zIndex !== undefined) probe.style.removeProperty('z-index');
+		if (verticalAlignContent(spec?.verticalAlign)) probe.style.removeProperty('align-content');
 		for (const property of Object.keys(spec?.style ?? {})) probe.style.removeProperty(cssName(property));
 		if (isCropFrame(element)) {
 			// The frame's own styles come back from the layout when it is cropped.
@@ -1004,6 +1005,9 @@ function applyLayoutToCanvas() {
 				element.style.setProperty(cssName, cssValue);
 			}
 		}
+		// After the styles, as in the renderer: the field wins over an `alignContent` style.
+		const alignContent = verticalAlignContent(spec.verticalAlign);
+		if (alignContent) element.style.alignContent = alignContent;
 		if (crop) {
 			// The same order as the Image component: layout styles may change the
 			// frame's display, but it always clips the image.
@@ -1022,7 +1026,15 @@ function attachCanvasInteractions(canvas: HTMLElement) {
 		const target = eventTargetElement(event);
 		const text = target?.closest<HTMLElement>(textObjectSelector);
 		const id = canvasObjectId(text);
-		if (textEdit || !id || selectedObjectId === id || lockedTarget(target)) return;
+		if (textEdit || !id || selectedObjectId === id) return;
+		// Focusing a group member from outside the selection, as a right-click
+		// does, selects the whole group like a click.
+		const movable = text?.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
+		const group = movable ? objectGroup(movable) : undefined;
+		if (movable && group && group !== enteredGroup && !selectionIds().includes(movable)) {
+			selectObjects(withGroups([movable]));
+			return;
+		}
 		selectedObjectId = id;
 		updateSelectionInspector();
 	});
@@ -1079,7 +1091,7 @@ function attachCanvasInteractions(canvas: HTMLElement) {
 	});
 	canvas.addEventListener('pointermove', (event) => {
 		const target = eventTargetElement(event);
-		if (target?.closest(canvasObjectSelector) && !lockedTarget(target)) canvas.classList.add('is-object-hovered');
+		if (target?.closest(canvasObjectSelector)) canvas.classList.add('is-object-hovered');
 		else canvas.classList.remove('is-object-hovered');
 	});
 }
@@ -1101,7 +1113,7 @@ function isLocked(id: string | undefined): boolean {
 	return Boolean(id && currentLayout()?.objects[id]?.locked);
 }
 
-/** True when the target belongs to a locked object. Clicks and drags on the canvas pass through it. */
+/** True when the target belongs to a locked object, which a click selects but never moves. */
 function lockedTarget(target: Element | null | undefined): boolean {
 	return isLocked(target?.closest<HTMLElement>('[data-object-id]')?.dataset.objectId);
 }
@@ -1218,8 +1230,13 @@ function onCanvasPointerDown(event: PointerEvent) {
 		beginPointerAction(event, 'endpoint', selectedObjectId, lineHandle.dataset.editorLineHandle as LineEnd);
 		return;
 	}
-	// Locked objects ignore clicks; the stage starts a marquee instead.
-	if (lockedTarget(target)) return;
+	// A click selects a locked object so it can be unlocked or restyled, but never moves it.
+	if (lockedTarget(target)) {
+		const lockedId = target.closest<HTMLElement>('[data-object-id]')?.dataset.objectId;
+		event.preventDefault();
+		if (lockedId) selectCanvasObject(lockedId);
+		return;
+	}
 	const object = target.closest<HTMLElement>(canvasObjectSelector);
 	const id = canvasObjectId(object);
 	if (!id) return;
@@ -1547,6 +1564,7 @@ function updateSelectionInspector() {
 		enteredGroup = undefined;
 		viewport.querySelector('.editor-selection-overlay')?.remove();
 		syncObjectListSelection();
+		updateCommandBars();
 		return;
 	}
 	const state = currentState();
@@ -1584,6 +1602,7 @@ function updateSelectionInspector() {
 	updateArrangementInspector(ids);
 	updateSelectionOverlay();
 	syncObjectListSelection();
+	updateCommandBars();
 }
 
 /** The Group, Ungroup and Lock buttons, and the geometry fields of locked objects. */
@@ -1653,6 +1672,7 @@ async function setListKind(to: ListKind) {
 }
 
 const textStyleFields = $('#text-style-fields');
+const verticalAlignFields = $('#vertical-align-fields');
 const appearanceFields = $('#appearance-fields');
 const lineStyleFields = $('#line-style-fields');
 const boxAppearanceFields = $('#box-appearance-fields');
@@ -1810,6 +1830,12 @@ function updateStyleInspector() {
 	setPressed($('#style-strike'), decoration.includes('line-through'));
 	const align = String(styleValue(style, 'textAlign') ?? computed.textAlign).replace('start', 'left').replace('end', 'right');
 	for (const button of textStyleFields.querySelectorAll<HTMLElement>('[data-align]')) setPressed(button, button.dataset.align === align);
+	// Vertical alignment places a text box's content in its box; other objects keep their content at the top.
+	verticalAlignFields.hidden = !element.matches(textObjectSelector);
+	const verticalAlign = currentLayout()?.objects[id]?.verticalAlign ?? 'top';
+	for (const button of verticalAlignFields.querySelectorAll<HTMLElement>('[data-vertical-align]')) {
+		setPressed(button, button.dataset.verticalAlign === verticalAlign);
+	}
 	const color = colorToHex(String(styleValue(style, 'color') ?? computed.color)) ?? '#000000';
 	setFieldValue('style-color', color);
 	$('#style-color-value').textContent = color;
@@ -2033,6 +2059,23 @@ function ungroupSelection() {
 	});
 }
 
+/**
+ * Place the content of every selected text box at the top, middle or bottom
+ * of its box, as one undo step. `top` is the default and removes the field.
+ */
+function setVerticalAlign(align: VerticalAlign) {
+	changeSelectionLayout('Vertical alignment', (ids, layout) => {
+		const texts = ids.filter((id) => movableById(id)?.matches(textObjectSelector));
+		const changing = texts.filter((id) => (layout.objects[id]?.verticalAlign ?? 'top') !== align);
+		for (const id of changing) {
+			const spec = layout.objects[id] ??= {};
+			if (align === 'top') delete spec.verticalAlign;
+			else spec.verticalAlign = align;
+		}
+		return changing.length > 0;
+	});
+}
+
 /** Lock or unlock every selected object. */
 function setSelectionLocked(locked: boolean) {
 	changeSelectionLayout(locked ? 'Lock' : 'Unlock', (ids, layout) => {
@@ -2077,6 +2120,9 @@ function bindStyleControls() {
 	$('#style-strike').addEventListener('click', () => toggleDecoration('line-through'));
 	for (const button of textStyleFields.querySelectorAll<HTMLButtonElement>('[data-align]')) {
 		button.addEventListener('click', () => setObjectStyle({ textAlign: button.dataset.align }));
+	}
+	for (const button of verticalAlignFields.querySelectorAll<HTMLButtonElement>('[data-vertical-align]')) {
+		button.addEventListener('click', () => setVerticalAlign(button.dataset.verticalAlign as VerticalAlign));
 	}
 	$('#style-shadow').addEventListener('click', () => {
 		const style = currentLayout()?.objects[selectedMovableId() ?? '']?.style;
@@ -2156,13 +2202,28 @@ function createInlineTextField(object: HTMLElement, value: string, runs?: Inline
 		padding: appearance.padding,
 		textAlign: appearance.textAlign,
 		textTransform: appearance.textTransform,
+		// Middle and bottom aligned text stays where it is while it is edited.
+		alignContent: appearance.alignContent,
 	});
 	object.classList.add('editor-text-source');
 	canvas.append(input);
+	// A textarea ignores align-content, so its free space goes above the text as padding instead.
+	const alignContent = appearance.alignContent.replace(/^(?:safe|unsafe)\s+/, '');
+	const freeSpaceAbove = input instanceof HTMLTextAreaElement
+		? alignContent === 'center' ? 0.5 : alignContent === 'end' || alignContent === 'flex-end' ? 1 : 0
+		: 0;
 	const fitText = () => {
 		const previousScroll = input.scrollTop;
 		input.style.height = '0px';
-		input.style.height = `${Math.max(box.height, Math.min(input.scrollHeight, canvas.clientHeight - box.y))}px`;
+		input.style.paddingTop = appearance.paddingTop;
+		// Measure the content as if it were top aligned; aligned overflow would not count.
+		input.style.alignContent = 'normal';
+		const contentHeight = input.scrollHeight;
+		input.style.alignContent = appearance.alignContent;
+		input.style.height = `${Math.max(box.height, Math.min(contentHeight, canvas.clientHeight - box.y))}px`;
+		if (freeSpaceAbove) {
+			input.style.paddingTop = `${parseFloat(appearance.paddingTop) + Math.max(0, box.height - contentHeight) * freeSpaceAbove}px`;
+		}
 		input.scrollTop = previousScroll;
 	};
 	input.addEventListener('input', fitText);
@@ -2733,12 +2794,13 @@ async function insertEditorSlide(mode: 'add' | 'duplicate') {
 
 type ObjectRequest = {
 	kind?: 'text' | 'rectangle' | 'ellipse' | 'image' | 'line' | 'arrow' | 'list';
-	snippet?: string;
 	asset?: string;
 	alt?: string;
 	layout?: LayoutObject;
 };
-type ObjectClipboard = { slideId: string; snippet: string; layout?: LayoutObject };
+/** Copied objects in source order, as read from GET /api/objects?objectIds=…. */
+type CopiedObject = { snippet: string; layout?: LayoutObject };
+type ObjectClipboard = { slideId: string; objects: CopiedObject[] };
 
 const imageInput = $<HTMLInputElement>('#image-input');
 const toolButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-insert]')];
@@ -2837,7 +2899,7 @@ async function insertObject(request: ObjectRequest, options: { editText?: boolea
 		return;
 	}
 	const result = await mutateSlideSource<{ objectId?: string }>('Could not add the object.', (state) =>
-		jsonRequest('api/objects', 'POST', { id: state.slide.id, revision: state.revision, ...request }), request.snippet ? 'Paste' : 'Add object');
+		jsonRequest('api/objects', 'POST', { id: state.slide.id, revision: state.revision, ...request }), 'Add object');
 	if (!result) return;
 	if (result.objectId) {
 		selectCanvasObject(result.objectId);
@@ -2845,7 +2907,7 @@ async function insertObject(request: ObjectRequest, options: { editText?: boolea
 		const object = selectedElement();
 		if (options.editText && object?.matches(textObjectSelector)) await openTextEditor(object, { selectAll: true });
 	}
-	showToast(request.snippet ? 'Pasted' : 'Object added');
+	showToast('Object added');
 }
 
 function insertStandardObject(kind: Exclude<ObjectRequest['kind'], 'image' | undefined>) {
@@ -2918,54 +2980,91 @@ async function deleteSelectedObject() {
 		if (selectionIds().length) showToast('Unlock the object to delete it.');
 		return;
 	}
-	const result = await mutateSlideSource('Could not delete the object.', (state) =>
-		jsonRequest('api/objects', 'DELETE', { id: state.slide.id, revision: state.revision, objectIds }), 'Delete');
-	if (!result) return;
-	selectCanvasObject('');
-	showToast(objectIds.length > 1 ? `${objectIds.length} objects deleted` : 'Object deleted');
+	if (await deleteObjects(objectIds, 'Delete')) {
+		showToast(objectIds.length > 1 ? `${objectIds.length} objects deleted` : 'Object deleted');
+	}
 }
 
-async function copySelectedObject(): Promise<boolean> {
-	const objectId = selectedMovableId();
+/** Remove objects from the current slide as one undo step labelled `label`. */
+async function deleteObjects(objectIds: string[], label: string): Promise<boolean> {
+	const result = await mutateSlideSource('Could not delete the object.', (state) =>
+		jsonRequest('api/objects', 'DELETE', { id: state.slide.id, revision: state.revision, objectIds }), label);
+	if (!result) return false;
+	selectCanvasObject('');
+	return true;
+}
+
+/**
+ * Copy objects of the current slide, by default the whole selection, to the
+ * editor clipboard in source order. The system clipboard gets their source,
+ * separated by blank lines.
+ */
+async function copySelectedObjects(objectIds = selectionIds()): Promise<boolean> {
 	const state = currentState();
-	if (!objectId || !state) return false;
+	if (!objectIds.length || !state) return false;
 	try {
 		if (state.dirty || state.saving) await settleSlide(state);
-		const query = new URLSearchParams({ id: state.slide.id, objectId });
+		const query = new URLSearchParams([['id', state.slide.id], ...objectIds.map((id) => ['objectIds', id])]);
 		const response = await fetch(`${api('api/objects')}?${query}`, { cache: 'no-store' });
-		const body = await response.json() as { snippet?: string; layout?: LayoutObject; error?: string };
-		if (!response.ok || typeof body.snippet !== 'string') throw new Error(body.error || 'Could not copy the object.');
-		objectClipboard = { slideId: state.slide.id, snippet: body.snippet, ...(body.layout ? { layout: body.layout } : {}) };
-		void navigator.clipboard?.writeText(body.snippet).catch(() => undefined);
+		const body = await response.json() as { objects?: CopiedObject[]; error?: string };
+		if (!response.ok || !Array.isArray(body.objects) || !body.objects.length) throw new Error(body.error || 'Could not copy the objects.');
+		const objects = body.objects.map(({ snippet, layout }) => ({ snippet, ...(layout ? { layout } : {}) }));
+		objectClipboard = { slideId: state.slide.id, objects };
+		void navigator.clipboard?.writeText(objects.map((object) => object.snippet).join('\n\n')).catch(() => undefined);
 		return true;
 	} catch (error) {
-		showToast(error instanceof Error ? error.message : 'Could not copy the object.');
+		showToast(error instanceof Error ? error.message : 'Could not copy the objects.');
 		return false;
 	}
 }
 
-async function pasteObject() {
+/**
+ * Paste the clipboard as one undo step and select the pasted objects. On the
+ * slide they were copied from, every copy moves by the same step, so the
+ * copies keep their relative positions and repeated pastes cascade.
+ */
+async function pasteObjects() {
 	const clipboard = objectClipboard;
 	if (!clipboard || !currentState()) return;
-	const layout = clipboard.layout ? clone(clipboard.layout) : undefined;
-	if (layout?.position && clipboard.slideId === currentId) {
-		const step = Math.round((project?.width ?? 1920) / 64);
-		layout.position = { x: layout.position.x + step, y: layout.position.y + step };
-		clipboard.layout = clone(layout);
-	}
-	await insertObject({ snippet: clipboard.snippet, ...(layout ? { layout } : {}) });
-}
-
-async function cutSelectedObject() {
-	if (isLocked(selectedMovableId())) {
-		showToast('Unlock the object to cut it.');
+	if (textEdit) {
+		finishTextEditThen(() => void pasteObjects());
 		return;
 	}
-	if (await copySelectedObject()) await deleteSelectedObject();
+	const objects = clone(clipboard.objects);
+	if (clipboard.slideId === currentId) {
+		const step = Math.round((project?.width ?? 1920) / 64);
+		for (const { layout } of objects) {
+			if (layout?.position) layout.position = { x: layout.position.x + step, y: layout.position.y + step };
+		}
+		clipboard.objects = clone(objects);
+	}
+	const result = await mutateSlideSource<{ objectIds?: string[] }>('Could not paste the objects.', (state) =>
+		jsonRequest('api/objects', 'POST', { id: state.slide.id, revision: state.revision, objects }), 'Paste');
+	if (!result) return;
+	const pasted = result.objectIds ?? [];
+	const selectable = pasted.filter((id) => movableById(id));
+	if (selectable.length) {
+		selectObjects(selectable);
+		bringSelectedObjectIntoView();
+	}
+	showToast(pasted.length > 1 ? `${pasted.length} objects pasted` : 'Pasted');
 }
 
-async function duplicateSelectedObject() {
-	if (await copySelectedObject()) await pasteObject();
+/** Copy the unlocked objects of the selection and delete them; locked objects stay. */
+async function cutSelectedObjects() {
+	if (textEdit) return;
+	const selected = selectionIds();
+	const objectIds = selected.filter((id) => !isLocked(id));
+	if (!objectIds.length) {
+		if (selected.length) showToast('Unlock the object to cut it.');
+		return;
+	}
+	if (!(await copySelectedObjects(objectIds))) return;
+	if (await deleteObjects(objectIds, 'Cut')) showToast(objectIds.length > 1 ? `${objectIds.length} objects cut` : 'Cut');
+}
+
+async function duplicateSelectedObjects() {
+	if (await copySelectedObjects()) await pasteObjects();
 }
 
 type SlideSnapshot = { source: string; layout: Layout; format?: 'md' | 'mdx' };
@@ -3246,9 +3345,24 @@ async function moveSlideTo(slideId: string, toIndex: number, record = true): Pro
 	return true;
 }
 
-function moveSlideBy(slideId: string, step: -1 | 1) {
+function moveSlideBy(slideId: string, step: -1 | 1): Promise<boolean> {
 	const index = project?.slides.findIndex((slide) => slide.id === slideId) ?? -1;
-	if (index >= 0) void moveSlideTo(slideId, index + step);
+	return index >= 0 ? moveSlideTo(slideId, index + step) : Promise.resolve(false);
+}
+
+let slideCommandQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Run keyboard slide commands in order. A command that arrives while another
+ * slide change is still saving waits for it instead of being dropped.
+ */
+function queueSlideCommand(command: () => Promise<unknown> | unknown) {
+	slideCommandQueue = slideCommandQueue.then(async () => {
+		for (let waited = 0; (slideMutation || textEdit) && waited < 15_000; waited += 50) {
+			await new Promise((resolve) => window.setTimeout(resolve, 50));
+		}
+		await command();
+	}).catch(() => undefined);
 }
 
 // ---------------------------------------------------------------------------
@@ -3386,6 +3500,7 @@ function updateDesignInspector() {
 	}
 	$('#master-logo-value').textContent = project.master?.logo ?? 'None';
 	updateCanvasControls();
+	updateCommandBars();
 }
 
 function canvasDraftSize() {
@@ -3604,6 +3719,14 @@ async function chooseLogo(file: File) {
 	}
 }
 
+function saveSlideLayout(layout: string) {
+	return saveSlideSettings({ layout: layout === 'default' ? null : layout }, 'Change layout');
+}
+
+function saveSlideBackground(background: string) {
+	return saveSlideSettings({ background }, 'Change background');
+}
+
 function bindDesignControls() {
 	bindCanvasControls();
 	fillSelect(slideLayoutSelect, slideLayouts.map((layout) => [layout.id, layout.label]));
@@ -3611,15 +3734,12 @@ function bindDesignControls() {
 	for (const select of document.querySelectorAll<HTMLSelectElement>('[data-theme-font]')) {
 		fillSelect(select, [['', select.id === 'theme-font' ? 'Theme body font' : 'Theme heading font'], ...THEME_FONTS]);
 	}
-	slideLayoutSelect.addEventListener('change', () => {
-		const value = slideLayoutSelect.value;
-		void saveSlideSettings({ layout: value === 'default' ? null : value }, 'Change layout');
-	});
+	slideLayoutSelect.addEventListener('change', () => void saveSlideLayout(slideLayoutSelect.value));
 	slideSectionInput.addEventListener('change', () => {
 		void saveSlideSettings({ section: slideSectionInput.value.trim() || null }, 'Change section');
 	});
 	slideBackgroundInput.addEventListener('input', () => previewCanvasVariable('--slide-background', slideBackgroundInput.value));
-	slideBackgroundInput.addEventListener('change', () => void saveSlideSettings({ background: slideBackgroundInput.value }, 'Change background'));
+	slideBackgroundInput.addEventListener('change', () => void saveSlideBackground(slideBackgroundInput.value));
 	$('#clear-slide-background').addEventListener('click', (event) => {
 		event.preventDefault();
 		void saveSlideSettings({ background: null }, 'Change background');
@@ -3837,10 +3957,10 @@ function objectMenuEntries(object: HTMLElement): ContextMenuEntry[] {
 		const ids = selectionIds().includes(movable) ? selectionIds() : [movable];
 		const commands = selectionCommands(ids);
 		entries.push(
-			{ label: 'Cut', shortcut: `${shortcutModifier}X`, disabled: busy || isLocked(movable), action: select(() => void cutSelectedObject()) },
-			{ label: 'Copy', shortcut: `${shortcutModifier}C`, disabled: !state, action: select(() => void copySelectedObject()) },
-			{ label: 'Paste', shortcut: `${shortcutModifier}V`, disabled: busy || !objectClipboard, action: () => runOnSlide(slideId, () => void pasteObject()) },
-			{ label: 'Duplicate', disabled: busy, action: select(() => void duplicateSelectedObject()) },
+			{ label: 'Cut', shortcut: `${shortcutModifier}X`, disabled: busy || ids.every(isLocked), action: select(() => void cutSelectedObjects()) },
+			{ label: 'Copy', shortcut: `${shortcutModifier}C`, disabled: !state, action: select(() => void copySelectedObjects()) },
+			{ label: 'Paste', shortcut: `${shortcutModifier}V`, disabled: busy || !objectClipboard, action: () => runOnSlide(slideId, () => void pasteObjects()) },
+			{ label: 'Duplicate', disabled: busy, action: select(() => void duplicateSelectedObjects()) },
 			{ label: 'Delete', shortcut: '⌫', disabled: busy || ids.every(isLocked), action: select(() => void deleteSelectedObject()) },
 			{ type: 'separator' },
 			{ label: 'Group', shortcut: `${shortcutModifier}G`, disabled: busy || !commands.group, action: select(groupSelection) },
@@ -3861,7 +3981,7 @@ function canvasMenuEntries(anchor?: { x: number; y: number }): ContextMenuEntry[
 		{ label: 'Zoom out', disabled, action: () => setZoom(activeScale() / 1.12, anchor) },
 		{ label: 'Fit slide to view', disabled, action: setFitZoom },
 		{ type: 'separator' },
-		{ label: 'Paste', shortcut: `${shortcutModifier}V`, disabled: disabled || !objectClipboard || slideMutation, action: () => void pasteObject() },
+		{ label: 'Paste', shortcut: `${shortcutModifier}V`, disabled: disabled || !objectClipboard || slideMutation, action: () => void pasteObjects() },
 		{ type: 'separator' },
 		...slideMenuEntries(currentId),
 	];
@@ -3879,6 +3999,153 @@ function editorMenuEntries(): ContextMenuEntry[] {
 		{ type: 'separator' },
 		{ label: currentSlide() ? 'Present from this slide' : 'Present', action: () => openPresenter() },
 	];
+}
+
+// Top command bars. The Edit and Slide tabs run the same functions as the context
+// menus, the Inspector and the tool strip, and disable commands by the same rules.
+type BarCommand =
+	| 'cut' | 'copy' | 'paste' | 'duplicate' | 'delete' | 'group' | 'ungroup' | 'lock' | 'arrange' | 'align'
+	| 'add-slide' | 'duplicate-slide' | 'delete-slide' | 'move-slide-up' | 'move-slide-down';
+
+const commandArea = $('.work-bar');
+const ALIGN_COMMANDS: [AlignEdge, string][] = [
+	['left', 'Align left edges'], ['center', 'Align centers horizontally'], ['right', 'Align right edges'],
+	['top', 'Align top edges'], ['middle', 'Align centers vertically'], ['bottom', 'Align bottom edges'],
+];
+const ARRANGE_COMMANDS: ['front' | 'forward' | 'backward' | 'back', string][] = [
+	['front', 'Bring to front'], ['forward', 'Bring forward'], ['backward', 'Send backward'], ['back', 'Send to back'],
+];
+let refreshToolbars: (() => void)[] = [];
+let commandMenuTrigger: HTMLButtonElement | undefined;
+let commandMenuClosed = { trigger: undefined as HTMLButtonElement | undefined, at: -Infinity };
+
+function commandState(command: BarCommand): { disabled: boolean; pressed?: boolean } {
+	const state = currentState();
+	const busy = !state || Boolean(state.conflict) || slideMutation;
+	const ids = selectionIds();
+	const index = project?.slides.findIndex((slide) => slide.id === currentId) ?? -1;
+	switch (command) {
+		case 'cut': return { disabled: busy || !ids.length || isLocked(selectedMovableId()) };
+		case 'copy': return { disabled: !state || !ids.length };
+		case 'paste': return { disabled: busy || !objectClipboard };
+		case 'duplicate': return { disabled: busy || !ids.length };
+		case 'delete': return { disabled: busy || !ids.length || ids.every(isLocked) };
+		case 'group': return { disabled: busy || !selectionCommands(ids).group };
+		case 'ungroup': return { disabled: busy || !selectionCommands(ids).ungroup };
+		case 'lock': return { disabled: busy || !ids.length, pressed: selectionCommands(ids).unlock };
+		case 'arrange':
+		case 'align': return { disabled: busy || !ids.length };
+		case 'add-slide': return { disabled: !project || slideMutation };
+		case 'duplicate-slide':
+		case 'delete-slide': return { disabled: !state || slideMutation };
+		case 'move-slide-up': return { disabled: slideMutation || index <= 0 };
+		case 'move-slide-down': return { disabled: slideMutation || index < 0 || index >= (project?.slides.length ?? 0) - 1 };
+	}
+}
+
+/** Enable, disable and press the command bar controls for the current slide and selection. */
+function updateCommandBars() {
+	for (const button of commandArea.querySelectorAll<HTMLButtonElement>('[data-command]')) {
+		const { disabled, pressed } = commandState(button.dataset.command as BarCommand);
+		button.disabled = disabled;
+		if (pressed !== undefined) setPressed(button, pressed);
+	}
+	for (const refresh of refreshToolbars) refresh();
+}
+
+function arrangeMenuEntries(): ContextMenuEntry[] {
+	const disabled = commandState('arrange').disabled;
+	return ARRANGE_COMMANDS.map(([order, label]) => ({ label, disabled, action: () => whenTextIdle(() => arrangeSelected(order)) }));
+}
+
+function alignMenuEntries(): ContextMenuEntry[] {
+	const disabled = commandState('align').disabled;
+	return [
+		...ALIGN_COMMANDS.map(([edge, label]) => ({ label, disabled, action: () => whenTextIdle(() => alignSelection(edge)) })),
+		{ type: 'separator' },
+		...(['horizontal', 'vertical'] as const).map((axis) => ({
+			label: `Distribute ${axis}ly`,
+			disabled: disabled || selectionIds().length < 3,
+			action: () => whenTextIdle(() => distributeSelection(axis)),
+		})),
+	];
+}
+
+/** Open an Arrange or Align menu below its button, like a menu button. */
+function openCommandMenu(trigger: HTMLButtonElement, label: string, items: ContextMenuEntry[], fromKeyboard: boolean) {
+	const rect = trigger.getBoundingClientRect();
+	contextMenu.open({ label, items, x: rect.left, y: rect.bottom + 4, focusFirstItem: fromKeyboard });
+	if (!contextMenu.isOpen()) return;
+	commandMenuTrigger = trigger;
+	trigger.setAttribute('aria-expanded', 'true');
+}
+
+function runCommand(command: BarCommand, trigger: HTMLButtonElement, fromKeyboard: boolean) {
+	switch (command) {
+		case 'cut': whenTextIdle(() => void cutSelectedObjects()); break;
+		case 'copy':
+			whenTextIdle(() => void copySelectedObjects().then((copied) => {
+				if (copied) showToast('Copied');
+				updateCommandBars();
+			}));
+			break;
+		case 'paste': whenTextIdle(() => void pasteObjects()); break;
+		case 'duplicate': whenTextIdle(() => void duplicateSelectedObjects()); break;
+		case 'delete': whenTextIdle(() => void deleteSelectedObject()); break;
+		case 'group': whenTextIdle(groupSelection); break;
+		case 'ungroup': whenTextIdle(ungroupSelection); break;
+		case 'lock': whenTextIdle(() => setSelectionLocked(!selectionCommands(selectionIds()).unlock)); break;
+		case 'arrange': openCommandMenu(trigger, 'Arrange', arrangeMenuEntries(), fromKeyboard); break;
+		case 'align': openCommandMenu(trigger, 'Align', alignMenuEntries(), fromKeyboard); break;
+		case 'add-slide': void insertEditorSlide('add'); break;
+		case 'duplicate-slide': void insertEditorSlide('duplicate'); break;
+		case 'delete-slide': whenTextIdle(() => void deleteSlideById(currentId)); break;
+		case 'move-slide-up': whenTextIdle(() => moveSlideBy(currentId, -1)); break;
+		case 'move-slide-down': whenTextIdle(() => moveSlideBy(currentId, 1)); break;
+	}
+}
+
+function bindCommandBars() {
+	bindTablist($('#rail-tabs'));
+	bindTablist($('#work-tabs'), () => updateCommandBars());
+	refreshToolbars = [...commandArea.querySelectorAll<HTMLElement>('[role="toolbar"]')].map(bindToolbar);
+	const mac = shortcutModifier === '⌘';
+	for (const control of commandArea.querySelectorAll<HTMLElement>('[data-command], [data-insert], #undo-button, #redo-button')) {
+		const name = control.getAttribute('aria-label') ?? control.textContent?.trim() ?? '';
+		const shortcut = control.dataset.shortcut ? formatShortcut(control.dataset.shortcut, mac) : undefined;
+		if (shortcut) control.setAttribute('aria-keyshortcuts', shortcut.aria);
+		if (!control.title) control.title = shortcut ? `${name} (${shortcut.label})` : name;
+	}
+	for (const button of commandArea.querySelectorAll<HTMLButtonElement>('[data-command]')) {
+		const command = button.dataset.command as BarCommand;
+		button.addEventListener('click', (event) => {
+			// A click on the button of an open menu closes it; the menu closed on pointerdown.
+			if (commandMenuClosed.trigger === button && event.timeStamp - commandMenuClosed.at < 400) return;
+			runCommand(command, button, event.detail === 0);
+		});
+		if (button.getAttribute('aria-haspopup') === 'menu') {
+			button.addEventListener('keydown', (event) => {
+				if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+				event.preventDefault();
+				event.stopPropagation();
+				runCommand(command, button, true);
+			});
+		}
+	}
+	new MutationObserver(() => {
+		if (!contextMenu.element.hidden || !commandMenuTrigger) return;
+		commandMenuTrigger.setAttribute('aria-expanded', 'false');
+		commandMenuClosed = { trigger: commandMenuTrigger, at: performance.now() };
+		commandMenuTrigger = undefined;
+	}).observe(contextMenu.element, { attributes: true, attributeFilter: ['hidden'] });
+	// Copy and paste from the keyboard or a context menu do not refresh the bars,
+	// so refresh them when the pointer or focus arrives.
+	commandArea.addEventListener('pointerenter', () => updateCommandBars());
+	commandArea.addEventListener('focusin', (event) => {
+		if (!(event.relatedTarget instanceof Node && commandArea.contains(event.relatedTarget))) updateCommandBars();
+	});
+
+	updateCommandBars();
 }
 
 function contextMenuPoint(event: MouseEvent, target: Element, fromPointer: boolean) {
@@ -3976,8 +4243,8 @@ stageArea.addEventListener('pointerdown', (event) => {
 			? { x: event.clientX, y: event.clientY } : undefined;
 		return;
 	}
-	if (target?.closest('.tool-strip, .crop-bar')) return;
-	if (!target?.closest(`${canvasObjectSelector}, [data-editor-resize-handle], [data-editor-line-handle], [data-editor-move-table]`) || lockedTarget(target)) {
+	if (target?.closest('.crop-bar')) return;
+	if (!target?.closest(`${canvasObjectSelector}, [data-editor-resize-handle], [data-editor-line-handle], [data-editor-move-table]`)) {
 		const additive = event.shiftKey || event.metaKey || event.ctrlKey;
 		if (!additive) selectCanvasObject('');
 		beginMarquee(event, additive);
@@ -4036,7 +4303,7 @@ stageArea.addEventListener('click', (event) => {
 	const start = textEdit.outsidePointerDown;
 	textEdit.outsidePointerDown = undefined;
 	if (!start || textEdit.input?.contains(target) || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
-	const object = lockedTarget(target) ? null : target.closest<HTMLElement>(canvasObjectSelector);
+	const object = target.closest<HTMLElement>(canvasObjectSelector);
 	const id = canvasObjectId(object) ?? (target.closest('[data-editor-resize-handle], [data-editor-line-handle]') ? selectedObjectId : '');
 	event.preventDefault();
 	finishTextEditThen(() => selectCanvasObject(id));
@@ -4065,8 +4332,8 @@ window.addEventListener('pointerdown', (event) => {
 }, true);
 document.addEventListener('contextmenu', openEditorContextMenu);
 
-undoButton.addEventListener('click', () => void stepHistory('undo'));
-redoButton.addEventListener('click', () => void stepHistory('redo'));
+undoButton.addEventListener('click', () => queueSlideCommand(() => stepHistory('undo')));
+redoButton.addEventListener('click', () => queueSlideCommand(() => stepHistory('redo')));
 for (const button of toolButtons) {
 	button.addEventListener('click', () => {
 		const kind = button.dataset.insert;
@@ -4113,7 +4380,6 @@ document.addEventListener('paste', (event) => {
 });
 
 addSlideButton.addEventListener('click', () => void insertEditorSlide('add'));
-duplicateSlideButton.addEventListener('click', () => void insertEditorSlide('duplicate'));
 $('#save-button').addEventListener('click', () => {
 	if (textEdit) void saveText();
 	else void saveLayout();
@@ -4145,6 +4411,7 @@ $('#theme-toggle').addEventListener('click', () => {
 });
 bindStyleControls();
 bindDesignControls();
+bindCommandBars();
 slideTransitionSelect.addEventListener('change', () => void saveSlideTransition(slideTransitionSelect.value as Transition));
 ['position-x', 'position-y', 'size-width', 'size-height', 'rotation'].forEach((id) => {
 	$(`#${id}`).addEventListener('input', updateObjectFromInput);
@@ -4216,7 +4483,8 @@ window.addEventListener('keydown', (event) => {
 	if ((event.metaKey || event.ctrlKey) && !event.altKey && !inTextField &&
 		(event.key.toLowerCase() === 'z' || (event.key.toLowerCase() === 'y' && !event.shiftKey))) {
 		event.preventDefault();
-		void stepHistory(event.key.toLowerCase() === 'y' || event.shiftKey ? 'redo' : 'undo');
+		const direction = event.key.toLowerCase() === 'y' || event.shiftKey ? 'redo' : 'undo';
+		queueSlideCommand(() => stepHistory(direction));
 		return;
 	}
 	if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return;
@@ -4243,12 +4511,12 @@ window.addEventListener('keydown', (event) => {
 		const key = event.key.toLowerCase();
 		if (key === 'c' && selectedMovableId() && !textSelected) {
 			event.preventDefault();
-			void copySelectedObject().then((copied) => { if (copied) showToast('Copied'); });
+			void copySelectedObjects().then((copied) => { if (copied) showToast('Copied'); });
 			return;
 		}
 		if (key === 'x' && selectedMovableId() && !textSelected) {
 			event.preventDefault();
-			void cutSelectedObject();
+			void cutSelectedObjects();
 			return;
 		}
 		if (key === 'a' && currentSlide() && !inObjectList && !textSelected) {
@@ -4271,7 +4539,7 @@ window.addEventListener('keydown', (event) => {
 		if (key === 'v' && objectClipboard) {
 			// A paste event carrying an image file replaces this internal paste.
 			window.clearTimeout(pendingInternalPaste);
-			pendingInternalPaste = window.setTimeout(() => void pasteObject(), 60);
+			pendingInternalPaste = window.setTimeout(() => void pasteObjects(), 60);
 			return;
 		}
 	}
@@ -4298,12 +4566,15 @@ window.addEventListener('keydown', (event) => {
 	const focusedSelection = Boolean(focusedCanvasObject && selected && canvasObjectId(focusedCanvasObject) === selectedObjectId);
 	if (inSlideList && !modifier && (event.key === 'Delete' || event.key === 'Backspace') && currentId) {
 		event.preventDefault();
-		void deleteSlideById(currentId);
+		const slideId = currentId;
+		queueSlideCommand(() => deleteSlideById(slideId));
 		return;
 	}
 	if (verticalArrow && inSlideList && event.altKey) {
 		event.preventDefault();
-		if (!drag && !slideMutation && currentId) moveSlideBy(currentId, event.key === 'ArrowUp' ? -1 : 1);
+		const slideId = currentId;
+		const step = event.key === 'ArrowUp' ? -1 : 1;
+		if (!drag && slideId) queueSlideCommand(() => moveSlideBy(slideId, step));
 		return;
 	}
 	if (verticalArrow && inSlideList) {

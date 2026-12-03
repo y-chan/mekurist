@@ -22,8 +22,10 @@ import {
   assertParsable,
   convertMarkdownToMdx,
   listJsxObjects,
+  orderedObjectIds,
   prepareSnippet,
   readObjectSource,
+  readObjectSources,
   removeObjectSource,
   SAFE_OBJECT_ID,
   sourceObjectIds,
@@ -40,9 +42,10 @@ import {
   scaleThemeFontSize,
   type CanvasPolicy,
 } from './canvas.js';
-import { dropLoneGroups, isGroupId } from './groups.js';
+import { dropLoneGroups, isGroupId, keepWholeGroups, regroupPasted } from './groups.js';
 import { resolveTheme } from '../renderer/design.js';
 import { isImageCrop, type ImageCrop } from '../sdk/crop.js';
+import { isVerticalAlign, type VerticalAlign } from '../sdk/vertical-align.js';
 
 export type Transition = 'none' | 'fade' | 'magic-move' | 'text-only';
 
@@ -94,6 +97,8 @@ export interface LayoutObject {
   zIndex?: number;
   /** Visible region of an image as fractions of its natural size; see packages/sdk/crop.ts. */
   crop?: ImageCrop;
+  /** Content alignment inside the box; see packages/sdk/vertical-align.ts. `top` is the default and is not stored. */
+  verticalAlign?: Exclude<VerticalAlign, 'top'>;
   style?: Record<string, string | number>;
   /** Group ID shared by every member of a group, such as `group-1`; see groups.ts. */
   group?: string;
@@ -829,6 +834,86 @@ export async function insertSlideObject(
   });
 }
 
+/** At most this many objects are copied or pasted at once. */
+export const MAX_BATCH_OBJECTS = 200;
+/** At most this many characters of source are copied or pasted at once. */
+export const MAX_BATCH_SOURCE_LENGTH = 1_000_000;
+
+/** One object to paste: a snippet read with readSlideObjects and its layout. */
+export interface PastedObject {
+  snippet: string;
+  layout?: unknown;
+}
+
+/**
+ * Paste several copied objects after the slide's content, in the given order,
+ * with one write of the source and the layout, so the paste is one revision.
+ * Each JSX object keeps its ID when the slide does not use it yet and is
+ * renamed otherwise; Markdown blocks are appended in document flow without a
+ * layout entry. Pasted objects that share a `group` form a new group, and
+ * `locked` is dropped. Returns the new object IDs in source order.
+ */
+export async function insertSlideObjects(
+  projectRoot: string,
+  input: { id: string; revision: string; objects: unknown },
+): Promise<{ project: Project; objectIds: string[] }> {
+  const items = validatePastedObjects(input.objects);
+  return withProjectMutationLock(projectRoot, async () => {
+    const snapshot = await readProjectSnapshot(projectRoot);
+    const slide = snapshot.slides.get(input.id);
+    if (!slide || slide.projectSlide.revision !== input.revision) throw new RevisionConflictError();
+
+    const original = slide.sourceFile;
+    const text = original.format === 'md' ? editSource(() => convertMarkdownToMdx(original.text)) : original.text;
+    const before = new Set(editSource(() => orderedObjectIds(text, input.id, 'mdx')));
+    const taken = editSource(() => sourceObjectIds(text, input.id, 'mdx'));
+    for (const id of Object.keys(slide.layout.objects)) taken.add(id);
+
+    let updated = text;
+    const placed: Record<string, LayoutObject> = {};
+    items.forEach((item, index) => {
+      const prepared = editSource(() => {
+        try {
+          return prepareSnippet(item.snippet);
+        } catch (error) {
+          throw new Error(`Object ${index + 1}: ${error instanceof Error ? error.message : 'The copied content is not valid.'}`);
+        }
+      });
+      let snippet = prepared.text;
+      if (prepared.id) {
+        const objectId = uniqueObjectId(SAFE_OBJECT_ID.test(prepared.id) ? prepared.id : 'object', taken);
+        taken.add(objectId);
+        snippet = prepared.rename(objectId);
+        const layout = validateLayout({ version: 1, objects: { [objectId]: item.layout ?? {} } }).objects[objectId]!;
+        delete layout.locked;
+        placed[objectId] = layout;
+      }
+      updated = editSource(() => appendSource(updated, snippet));
+    });
+    editSource(() => assertParsable(updated, 'mdx'));
+    const objectIds = editSource(() => orderedObjectIds(updated, input.id, 'mdx')).filter((id) => !before.has(id));
+    if (snapshot.storageFormat === 'single-mdx') updated = ensureSlideMarker(updated, input.id, manifestSlideSettings(slide.manifestSlide));
+
+    const objects = { ...slide.layout.objects, ...regroupPasted(placed, slide.layout.objects) };
+    await commitSlideFiles(snapshot, slide, input.revision, { text: updated, format: 'mdx', layout: { version: 1, objects } });
+    return { project: await readProject(snapshot.root), objectIds };
+  });
+}
+
+function validatePastedObjects(value: unknown): PastedObject[] {
+  if (!Array.isArray(value) || !value.length) throw new ProjectStoreError('Choose the objects to paste.');
+  if (value.length > MAX_BATCH_OBJECTS) throw new ProjectStoreError(`Paste at most ${MAX_BATCH_OBJECTS} objects at once.`);
+  let length = 0;
+  return value.map((item: unknown, index) => {
+    if (!isRecord(item) || typeof item.snippet !== 'string' || (item.layout !== undefined && !isRecord(item.layout))) {
+      throw new ProjectStoreError(`Object ${index + 1} must have a snippet and an optional layout object.`);
+    }
+    length += item.snippet.length;
+    if (length > MAX_BATCH_SOURCE_LENGTH) throw new ProjectStoreError('The copied objects are too large to paste at once.');
+    return { snippet: item.snippet, ...(item.layout !== undefined ? { layout: item.layout } : {}) };
+  });
+}
+
 function assertEditableMarkdown(file: FileSource): void {
   if (file.format === 'mdx' && !file.editableMarkdown) throw new ProjectStoreError('Markdown blocks in this slide are not editable.');
 }
@@ -929,6 +1014,38 @@ export async function readSlideObject(
   const snippet = editSource(() => readObjectSource(slide.sourceFile.text, input.objectId, input.id, slide.sourceFile.format));
   const layout = slide.layout.objects[input.objectId];
   return { snippet, ...(layout ? { layout } : {}) };
+}
+
+/**
+ * Read the source and layout of several objects, in source order, so they can
+ * be pasted together. A group is kept only when every member that is in the
+ * source was copied; the members of a partly copied group paste ungrouped.
+ */
+export async function readSlideObjects(
+  projectRoot: string,
+  input: { id: string; objectIds: readonly string[] },
+): Promise<{ objects: { objectId: string; snippet: string; layout?: LayoutObject }[] }> {
+  const objectIds = [...new Set(input.objectIds)];
+  if (!objectIds.length || objectIds.some((id) => typeof id !== 'string' || !id)) throw new ProjectStoreError('Choose the objects to copy.');
+  if (objectIds.length > MAX_BATCH_OBJECTS) throw new ProjectStoreError(`Copy at most ${MAX_BATCH_OBJECTS} objects at once.`);
+  const snapshot = await readProjectSnapshot(projectRoot);
+  const slide = snapshot.slides.get(input.id);
+  if (!slide) throw new ProjectStoreError('Slide was not found.', 404);
+  const { text, format } = slide.sourceFile;
+  const sources = editSource(() => readObjectSources(text, objectIds, input.id, format));
+  if (sources.reduce((total, object) => total + object.snippet.length, 0) > MAX_BATCH_SOURCE_LENGTH) {
+    throw new ProjectStoreError('The selected objects are too large to copy at once.');
+  }
+  const copied: Record<string, LayoutObject> = {};
+  for (const { id } of sources) {
+    const layout = slide.layout.objects[id];
+    if (layout) copied[id] = layout;
+  }
+  const present = editSource(() => sourceObjectIds(text, input.id, format));
+  const layouts = keepWholeGroups(copied, slide.layout.objects, (id) => present.has(id));
+  return {
+    objects: sources.map(({ id, snippet }) => ({ objectId: id, snippet, ...(layouts[id] ? { layout: layouts[id] } : {}) })),
+  };
 }
 
 /** Replace one slide's source and layout, for example to undo an edit. */
@@ -1873,6 +1990,12 @@ function validateLayout(value: unknown, filename = 'layout'): SlideLayout {
       }
       object.crop = { x: raw.crop.x, y: raw.crop.y, width: raw.crop.width, height: raw.crop.height };
     }
+    if (raw.verticalAlign !== undefined) {
+      if (!isVerticalAlign(raw.verticalAlign)) {
+        throw new ProjectStoreError(`${filename} object "${id}" has an invalid verticalAlign. Use "top", "middle" or "bottom".`);
+      }
+      if (raw.verticalAlign !== 'top') object.verticalAlign = raw.verticalAlign;
+    }
     if (raw.style !== undefined) {
       if (!isRecord(raw.style)) throw new ProjectStoreError(`${filename} object "${id}" has an invalid style.`);
       const style: Record<string, string | number> = Object.create(null) as Record<string, string | number>;
@@ -2185,6 +2308,7 @@ function serializeLayout(layout: SlideLayout): Buffer {
     if (value.rotation !== undefined) object.rotation = value.rotation;
     if (value.zIndex !== undefined) object.zIndex = value.zIndex;
     if (value.crop) object.crop = { x: value.crop.x, y: value.crop.y, width: value.crop.width, height: value.crop.height };
+    if (value.verticalAlign) object.verticalAlign = value.verticalAlign;
     if (value.style) {
       object.style = Object.fromEntries(
         Object.entries(value.style).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0),
