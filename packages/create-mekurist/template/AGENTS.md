@@ -13,6 +13,6 @@ Read the matching skill before using these features:
 
 | Skill | Covers |
 | --- | --- |
-| `.claude/skills/slide-settings/SKILL.md` | Transitions, Magic Move, slide layouts, sections, skipping slides, theme, header and footer |
-| `.claude/skills/slide-objects/SKILL.md` | Positioned text, images, shapes, math, lines and arrows, and their position, size and style in `slides/<slide-id>.layout.json` |
-| `.claude/skills/slide-plugins/SKILL.md` | Custom React components registered in `mekurist.config.ts` |
+| `.agents/skills/slide-settings/SKILL.md` | Transitions, Magic Move, slide layouts, sections, skipping slides, theme, header and footer |
+| `.agents/skills/slide-objects/SKILL.md` | Positioned text, images, shapes, math, lines and arrows, and their position, size and style in `slides/<slide-id>.layout.json` |
+| `.agents/skills/slide-plugins/SKILL.md` | Custom React components registered in `mekurist.config.ts` |
