@@ -42,7 +42,7 @@ export interface DevApiOptions {
   /** Project directory. Defaults to the Vite server root. */
   root?: string;
   editablePluginComponents?: readonly string[];
-  /** Vite/Astro base path, such as `/mekurist/`. */
+  /** Vite base path, such as `/mekurist/`. */
   base?: string;
   /** Middleware mount path when an upstream handler strips the public base. */
   routeBase?: string;

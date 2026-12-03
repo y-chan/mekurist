@@ -1,8 +1,6 @@
 # build output
 dist/
-# generated types
-.astro/
-
+lib/
 # dependencies
 node_modules/
 

@@ -11,14 +11,20 @@ Extend freely. Present anywhere.
 
 ## Quick start
 
-Use Node.js 22.23.4 or later and pnpm 12.
+Use Node.js 22.23.4 or later. Create a presentation project and open the editor:
 
 ```sh
+pnpm create mekurist my-presentation
+cd my-presentation
 pnpm install
 pnpm dev
 ```
 
-Open the localhost address printed by Astro. Select a text block or image, drag it on the canvas, and resize it with the selection handle. Layout changes are saved automatically after a short pause. Duplicate the slide to keep its object IDs while creating a new slide. Open **Present** and press the arrow keys to move between slides.
+`pnpm build` writes only the presentation to `dist/`; the editor and its write API exist only on the development server. A project contains `presentation.mdx`, `mekurist.config.ts`, `public/` and a `vite.config.ts` that adds the `mekurist()` plugin from `mekurist/vite`. For AI agents it adds `AGENTS.md`, which asks for short slide-style writing, and skills in `.agents/skills/` for slide settings, positioned objects and plugins. `AGENTS.md` lists each skill file, so agents that do not load `.agents/skills/` themselves, such as Claude Code, read the file when they need it.
+
+To work on Mekurist itself, run `pnpm install` and `pnpm dev` in this repository with pnpm 12. It opens the included sample deck.
+
+Open the localhost address printed by Vite. Select a text block or image, drag it on the canvas, and resize it with the selection handle. Layout changes are saved automatically after a short pause. Duplicate the slide to keep its object IDs while creating a new slide. Open **Present** and press the arrow keys to move between slides.
 
 The editor has four areas. The **Edit** and **Slide** tabs sit under the project title in the app bar and switch the icon command bar below it, which always starts with undo and redo. Edit holds clipboard commands, the insert tools, group, ungroup, lock, and the **Arrange** and **Align** menus; Slide adds, duplicates, deletes and moves the current slide. Hover a command to see its name and shortcut; commands that do not apply to the current selection are disabled. The left rail switches between the slide thumbnails and the current slide's objects; selecting an object in the list selects it on the canvas and the other way round. The Inspector on the right shows the properties of the selection, or of the slide (layout, transition, background, skipping) and the presentation (theme, master, slide size) when nothing is selected. On narrow screens the command bar scrolls sideways.
 
@@ -42,7 +48,7 @@ The Presentation section also sets the slide size: 16:9 (1920 × 1080), 4:3 (144
 
 Undo and redo with ⌘Z and ⇧⌘Z (Ctrl+Z and Ctrl+Y elsewhere) or the toolbar buttons. Moves, resizes and bursts of Inspector changes each count as one step, as do added, pasted and deleted objects, saved text edits and list conversions. Undo returns to the slide where the step happened and restores the source and layout files. When a slide changes on disk outside the editor, its undo steps are discarded so they cannot overwrite the external edit.
 
-Use `pnpm astro dev status`, `pnpm astro dev logs`, and `pnpm astro dev stop` to manage the background editor.
+`pnpm dev` runs in the foreground; press Ctrl+C to stop the editor.
 
 ## Edit the source
 
@@ -52,7 +58,8 @@ Use `pnpm astro dev status`, `pnpm astro dev logs`, and `pnpm astro dev stop` to
 | `presentation.json` and `slides/<id>.md` or `.mdx` | Existing split-file project format |
 | `slides/<id>.layout.json` | Optional geometry, crops, vertical alignment, styles, groups and locks keyed by object ID, used by either format; see [Layout file](docs/layout-file.md) |
 | `public/assets/` | Assets copied into the static site |
-| `mekurist.config.ts` | Local renderer plugin registrations |
+| `mekurist.config.ts` | Renderer plugins: `export default defineConfig({ plugins: [...] })` with `defineConfig` from `mekurist/sdk` |
+| `vite.config.ts` | Adds the `mekurist()` plugin from `mekurist/vite`; other Vite options such as `base` work as usual |
 
 For a new project, create `presentation.mdx` with frontmatter and one top-level `#` heading per slide. Markdown and MDX content after a heading belongs to that slide until the next top-level `#` heading. Headings inside blockquotes and code blocks do not start slides. Projects with `presentation.json` continue to use their split-file layout.
 
@@ -96,7 +103,7 @@ Double-click a top-level list to edit its Markdown lines in place. Enter adds an
 
 Drag a top-level Markdown block to move it, or select a cell and drag its **Move table** handle to move the entire table. Markdown blocks keep their place in document flow. Their `position` values are offsets from that place. The first save adds an invisible `mekurist:object` comment above the moved block to link it to its layout. Keep the comment with the block when reorganizing the Markdown source.
 
-The first milestone supports registered React components rendered to static HTML. The included [Callout plugin](plugins/callout.ts) shows how to add a component to `mekurist.config.ts` and use it in MDX. Restart the editor after editing plugin code. Slide-level imports of Astro components, browser hydration, and export commands are planned for later phases.
+The first milestone supports registered React components rendered to static HTML. The included [Callout plugin](plugins/callout.ts) shows how to add a component to `mekurist.config.ts` and use it in MDX. Restart the editor after editing plugin code. Browser hydration and export commands are planned for later phases.
 
 ## Publish
 
